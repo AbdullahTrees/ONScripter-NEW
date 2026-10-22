@@ -1217,6 +1217,15 @@ separately, so a missing value cannot consume the next setting, and unknown
 keys are ignored together with their values. A saved `root=` matching the
 launcher's `--root` no longer produces a redefinition warning.
 
+**`use-logfile` sends the engine log nowhere on Android.** The option switches
+`FileIO::log` to `LogMode::File`, which on Android skips `__android_log_vprint`
+and writes to stdout and stderr. Nothing redirects those to a file there, so
+from that `ons.cfg` line onwards the engine log reaches neither logcat nor
+`out.txt`. Found on the OnePlus Pad, whose `ons.cfg` carries the line: its
+startup log stops right after `Parsing command-line options`, while SDL's own
+lines keep arriving. Either open a real log file on Android or ignore the
+option there.
+
 ### Performance
 
 **Invariant: no optimisation may change what is visible, on any platform.** Each
@@ -1525,6 +1534,14 @@ governor already ran those cores slowly there. Heavier scenes are unmeasured.
 The display side is separate and already done: `ONSActivity.preferSixtyHertz`
 asks for a 60 Hz mode, and the Pad's panel runs at 60 Hz in game.
 
+**Linux would take the same timer slack change.** `ONScripter::initSDL` drops
+the engine thread's timer slack to 1 ns with `prctl(PR_SET_TIMERSLACK)`, but
+only under `DROID`. Desktop Linux has the same 50 µs default and the same
+`<sys/prctl.h>`, and the frame loop sleeps to an absolute deadline there too.
+Guard it with `DROID || LINUX` and move it out of the Android lifecycle block.
+The call must run on the thread that runs the frame loop, as slack is per
+thread. Unmeasured on Linux; nobody has a Linux build to hand.
+
 **Holding exactly 60 fps costs the tablet extra CPU.** The pacing change (pay
 back each frame's lateness) took the counter from 58–59 to a steady 60.0 fps.
 On its own it raised `SDLThread` from 48–57% to 72–74% and the driver thread
@@ -1715,6 +1732,11 @@ shipped binary rather than the source tree.
   large screens. `ONSActivity.onCreate` therefore sets orientation in code. The
   manifest attribute is still worth keeping: it stops a phone flashing portrait
   for a frame before that code runs.
+- `--sdl3-benchmark` never reaches its timed cases in the Windows build made
+  from MSYS2 packages: validation stops at `Shader pixel mismatch
+  (effectWarp.frag at 32,16 channel 0): native=40 CPU=104` and the run exits
+  before any timing. It fails identically on `master`, so it predates the
+  rendering work, but it means benchmark changes cannot be checked there.
 - `Resources/Droid/gradle/gradle-daemon-jvm.properties` is untracked and
   undecided. Gradle generates it, and it pins JDK 25 with foojay download URLs,
   which would impose that toolchain on every contributor. Commit or gitignore.
