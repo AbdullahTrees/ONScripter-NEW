@@ -750,7 +750,12 @@ Android work is not confined to `Resources/Droid`. It spans that directory, the
 files, and the Droid branch of `configure` — link flags in particular live there,
 not in the Gradle project.
 
-Work on this target should stay inside tiers 1 and 2.
+Work on this target should stay inside tiers 1 and 2, and prefer tier 1: a
+self-contained Android block belongs in `Support/Droid/`, with the shared file
+keeping only a call. A member function can live there too -- the declaration
+stays in the class header, the definition moves -- as `WindowController` and
+`ONScripter` members already do. New files go in the Droid branch of
+`configure`'s `SOURCES` (and its header list).
 
 ### Tier 1 — wholly Android-only
 
@@ -758,7 +763,14 @@ Work on this target should stay inside tiers 1 and 2.
 Resources/Droid/**        manifest, build.gradle, gradle wrapper, res/, 22 Java sources
                           (10 project-owned launcher/input/diagnostic classes;
                            the other 12 are vendored SDL3)
-Support/Droid/**          DroidProfile.cpp / .hpp
+Support/Droid/**          DroidLifecycle      start-up hints, lifecycle event watch,
+                                              timer slack, memory trim, relaunch guard
+                          DroidMediaCodec     MediaCodec hwaccel, JNI vm registration
+                          DroidPerfBridge     the Java panel's data and the
+                                              Java-callable functions
+                          DroidPerformanceHint  the ADPF frame-work session
+                          DroidWindow         applySurfaceGeometry
+                          DroidProfile        sampling profiler (DEBUG/PROFILE)
 Scripts/ndktoolchain.sh   NDK discovery and wrapper toolchain generation
 Scripts/apkbuild.tool     Gradle/AGP packaging
 Scripts/quickdroid.tool   multi-ABI build driver
@@ -770,21 +782,24 @@ Edit shared files only inside `#if defined(DROID)` guards unless a platform-
 neutral refactor is independently verified (62 sites across 19 files):
 
 ```
-Engine/Media/HardwareDecoder.cpp     MediaCodec hwaccel, JNI vm registration
+Engine/Media/HardwareDecoder.cpp     dispatch to Support/Droid/DroidMediaCodec
 Engine/Media/VideoDecoder.cpp, Controller.hpp
 Engine/Graphics/GPU.cpp, GPU.hpp
 Engine/Graphics/SDL3GPUCompat.cpp, SDL3GPUCompat.hpp
                                      surface geometry staleness, presentation
                                      suspend while the surface is gone
 Engine/Core/ONScripter.cpp, ONScripter.hpp
-                                     lifecycle event watch and the flags it sets
+                                     calls into DroidLifecycle; the flags the
+                                     lifecycle watch sets
 Engine/Core/Command.cpp, CommandExt.cpp
-Engine/Core/Event.cpp                frame loop: background idle, 60fps cap,
-                                     event thread wait, memory trim
+Engine/Core/Event.cpp                frame loop: background idle and save,
+                                     60fps cap, event thread wait, memory trim,
+                                     resize; calls into DroidPerfBridge and
+                                     DroidPerformanceHint
 Engine/Core/Loader.cpp, Animation.cpp
 Engine/Components/Window.cpp, Window.hpp
-                                     applySurfaceGeometry and the changeMode
-                                     path that calls it
+                                     the changeMode path that calls
+                                     applySurfaceGeometry
 Engine/Components/Fonts.cpp          the monospace face the performance
                                      counter draws with
 Support/FileIO.cpp                   storage paths, __android_log logging
