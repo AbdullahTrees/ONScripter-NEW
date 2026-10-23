@@ -967,6 +967,7 @@ HEADERS=(
   'Support/MemoryBudget.hpp'
   'Support/DirPaths.hpp'
   'Support/DirtyRect.hpp'
+  'Support/Droid/DroidMediaCodec.hpp'
   'Support/Droid/DroidProfile.hpp'
   'Support/FileDefs.hpp'
   'Support/FileIO.hpp'
@@ -985,7 +986,8 @@ HEADERS=(
 )
 
 if [ "$SYS" == "Droid" ]; then
-  SOURCES+=('Support/Droid/DroidProfile.cpp')
+  SOURCES+=('Support/Droid/DroidProfile.cpp'
+            'Support/Droid/DroidMediaCodec.cpp')
 elif [ "$SYS" == "MinGW" ]; then
   SOURCES+=('Resources/Support/WinRes.rc.in')
 fi
