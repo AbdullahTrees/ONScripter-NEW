@@ -1258,12 +1258,6 @@ after resume`. The rebuild happens on the first flip after resume, and an idle
 screen has nothing to flip. Single observation, and worth re-measuring now that a
 failed swapchain reclaim is retried rather than abandoned.
 
-**Configuration paths with spaces are fixed.** A `key=value` entry now keeps
-the value through the end of its line, including spaces. Entries are parsed
-separately, so a missing value cannot consume the next setting, and unknown
-keys are ignored together with their values. A saved `root=` matching the
-launcher's `--root` no longer produces a redefinition warning.
-
 ### Performance
 
 **Invariant: no optimisation may change what is visible, on any platform.** Each
@@ -1700,10 +1694,21 @@ via `getspsize` — but presets are shared with story text and `wrap_limit` /
 Scaling the image-based buttons is not feasible: hardcoded coordinates and baked
 PNG sizes with no spacing to absorb growth. That is the ceiling.
 
-**Autosave.** The engine snapshots state to RAM at every text page but writes to
-disk only on an explicit slot save, so a crash or an OS kill costs everything
-since the player's last manual save. More pressing on Android, where being killed
-while backgrounded is routine rather than exceptional.
+**Autosave.** The engine snapshots state to RAM at every text page but writes
+the game position to disk only on an explicit slot save, so a crash or an OS kill
+costs the story since the player's last manual save. More pressing on Android,
+where being killed while backgrounded is routine rather than exceptional. The
+global data -- settings, global variables, read text -- is now written whenever
+the app goes to the background (see *Where saves go*); the position is not. The
+same background hook could write an automatic slot, but which slot, and whether
+it may overwrite one, is the game's decision rather than the engine's.
+
+**Jump-to-line has no touch route on OnePlus and OPPO.** The backlog jumps to a
+line on a middle click, which touch delivers as a three-finger tap, and those
+systems cancel every touch of three or more fingers (see *Touch input*). Adding
+the game to the system's Games app may stop that, through
+`three_finger_prevent_game_new`; untested. Otherwise it needs a different gesture
+in the backlog, such as a long press, which today is a right click there.
 
 ### Device compatibility
 
@@ -1720,8 +1725,11 @@ by testing. Assume other such gaps exist.
 **Verify API 30 on a device that actually runs it.** The floor is now 30, but
 both test devices are Android 15/16, so what has been shown is that an
 API-30-targeted binary runs on modern Android -- not that it runs on Android 11.
-The `onBackPressed` path added for 30-32 cannot execute on either device either,
-since both take the 33+ dispatcher route. Needs an emulator image in that range.
+Back is the sharpest case: since 1.9 the gesture goes through AndroidX's
+`OnBackPressedDispatcher`, which uses `onBackPressed` below 33 and the platform
+dispatcher from 33, and the button or key goes through
+`ONSActivity.dispatchKeyEvent`. Only the 33+ routes have run. Needs an emulator
+image in that range.
 
 `sw600dp` selects the phone/tablet split, and it measures the **window**, not the
 device. In split screen the tablet resolves `sw534dp` -- the phone bucket -- and
@@ -1738,20 +1746,21 @@ Worth building a device matrix and working through it deliberately:
 - **Android version** — the floor is 11 (API 30) but only 15 and 16 have ever
   been run, so the whole 11 to 14 range is untested. The differences already
   biting us are at the edges of that range: `enableOnBackInvokedCallback`
-  changes how Back is delivered on 33+, so 30 to 32 take the `onBackPressed`
-  path no test device can reach, and 16 ignores manifest-declared fixed
-  orientation on large screens.
+  changes how Back is delivered on 33+, so 30 to 32 take a route no test
+  device can reach, and 16 ignores manifest-declared fixed orientation on
+  large screens.
 - **Form factor** — phone, tablet, foldable, TV. Touch-target sizing and
   orientation handling differ; a TV has no touch at all.
 - **ABI** — only arm64-v8a has ever been run. x86_64 builds but is untested.
 - **Density** — drives the touch-target work above; 400–420 dpi is all that has
   been measured.
 
-Two practical obstacles found while doing this. Some OEM builds suppress app
-logcat output entirely — ColorOS sets `ro.oplus.log.enable=false`, and without
-root neither `setprop log.tag.*` nor `run-as logcat` recovers it — so
-`--use-logfile` (writing `out.txt` / `err.txt` into the storage directory) is the
-only way to see engine output there. And game data must be present per device,
+Two practical obstacles found while doing this. App logcat output on ColorOS
+is unreliable. An earlier session found it suppressed entirely, with
+`ro.oplus.log.enable=false`; on 2026-10-23 the OnePlus Pad still reports that
+property as `false`, yet every session's engine and Java output reached logcat
+over adb. Where it is suppressed, `--use-logfile` writes `out.txt` / `err.txt`
+into the storage directory as well. And game data must be present per device,
 with `game.hash` matching the engine's `ONS_VERSION`, which is read from the
 shipped binary rather than the source tree.
 
@@ -1775,6 +1784,10 @@ shipped binary rather than the source tree.
   (effectWarp.frag at 32,16 channel 0): native=40 CPU=104` and the run exits
   before any timing. It fails identically on `master`, so it predates the
   rendering work, but it means benchmark changes cannot be checked there.
+- Android glue lives inside shared engine files: about 760 lines behind
+  `DROID` guards across ten files. `Resources/Docs/AndroidArchitecture.md`
+  compares moving it behind a hooks interface or into the Android host, and
+  recommends the order to do it in. Undecided.
 - `Resources/Droid/gradle/gradle-daemon-jvm.properties` is untracked and
   undecided. Gradle generates it, and it pins JDK 25 with foojay download URLs,
   which would impose that toolchain on every contributor. Commit or gitignore.
@@ -1793,7 +1806,14 @@ which is now much rarer but still ends the session with no autosave to return
 to. The gestures have been checked in a scene and in the backlog on the Pad and
 the Redmi (two-finger swipes toggling skip and auto, the scrollbar arrows paging,
 the three-finger tap opening the jump prompt on the Redmi), but not in every
-mode the script has.
+mode the script has. Back has been checked from the three-button bar and as a
+key; the edge-swipe gesture has not run on a build since 1.9 moved it to
+AndroidX.
+
+A decoder ending its stream after repeated failures has only been reasoned
+through: no codec has been made to fail on demand. Forcing `hwdecoder=on` and
+taking `MediaCodec` instances away while the game is backgrounded would
+exercise it.
 
 Split screen and floating windows *have* been exercised on the tablet, along
 with rotation and cold start against a sleeping display, and the canvas geometry
