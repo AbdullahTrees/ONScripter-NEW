@@ -12,6 +12,7 @@
 #include "Engine/Components/Async.hpp"
 
 #include "Support/SDLCompat.hpp"
+#include "Support/WorkScheduler.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -710,16 +711,35 @@ bool MediaProcController::Decoder::enqueueFrame(MediaEntries index, MediaFramePt
 	return true;
 }
 
+/**
+ * Records a decode error and says whether decoding may carry on.
+ *
+ * Errors are counted rather than classified: which codes a decoder recovers
+ * from depends on the decoder, while one that keeps failing with nothing
+ * decoded in between is stuck whatever the code.
+ */
+bool MediaProcController::Decoder::noteDecodeError(int err) {
+	constexpr int MaxConsecutiveDecodeErrors = 16;
+	lastError = err;
+	if (++consecutiveErrors < MaxConsecutiveDecodeErrors) {
+		sendToLog(LogLevel::Warn, "Decode error %d on stream %d\n", err, stream);
+		return true;
+	}
+	failed = true;
+	return false;
+}
+
 bool MediaProcController::Decoder::receiveAvailableFrames(MediaEntries index) {
 	while (true) {
 		int err = avcodec_receive_frame(codecContext, frame);
 		if (err == AVERROR(EAGAIN) || err == AVERROR_EOF)
 			return true;
 		if (err < 0) {
-			sendToLog(LogLevel::Warn, "Unable to receive decoded frame %d\n", err);
 			av_frame_unref(frame);
-			return true;
+			return noteDecodeError(err);
 		}
+		consecutiveErrors = 0;
+		++framesReceived;
 
 		auto vf = media.acquireMediaFrame(index);
 		processFrame(*vf);
@@ -733,21 +753,55 @@ bool MediaProcController::Decoder::receiveAvailableFrames(MediaEntries index) {
 bool MediaProcController::Decoder::sendPacket(MediaEntries index, AVPacket *packet) {
 	while (true) {
 		int err = avcodec_send_packet(codecContext, packet);
-		if (err == 0 || err == AVERROR_EOF)
+		if (err == 0 || err == AVERROR_EOF) {
+			if (err == 0) {
+				consecutiveErrors = 0;
+				stalledSinceNanos = 0;
+			}
 			return receiveAvailableFrames(index);
+		}
 
 		if (err == AVERROR(EAGAIN)) {
+			// The codec wants its output drained first. A dead one refuses input
+			// and fails every receive, so the receive's verdict ends the loop.
+			const uint64_t framesBefore = framesReceived;
 			if (!receiveAvailableFrames(index))
 				return false;
+			if (framesReceived != framesBefore) {
+				stalledSinceNanos = 0;
+				continue;
+			}
+			// No input taken and no output to drain. A hardware codec can do this
+			// briefly while a frame is in flight -- a first frame can take hundreds
+			// of milliseconds -- so it is given time rather than counted, but not
+			// for ever, and not in a hot loop.
+			if (async.threadShutdownRequested || shouldFinish.load(std::memory_order_acquire))
+				return false;
+			constexpr uint64_t MaxStallNanos = 2'000'000'000ULL;
+			const uint64_t now = WorkSchedule::now();
+			if (stalledSinceNanos == 0)
+				stalledSinceNanos = now;
+			if (now - stalledSinceNanos > MaxStallNanos) {
+				lastError = err;
+				failed    = true;
+				return false;
+			}
+			SDL_Delay(1);
 			continue;
 		}
 
-		sendToLog(LogLevel::Warn, "Unable to send decoder packet %d\n", err);
+		// The packet is dropped either way; only a run of these is fatal.
+		if (!noteDecodeError(err))
+			return false;
 		return receiveAvailableFrames(index);
 	}
 }
 
 void MediaProcController::Decoder::decodeFrame(MediaEntries index) {
+	// A failed decoder has already ended its stream; feeding it more packets
+	// would only fail again.
+	if (failed)
+		return;
 
 	do {
 		while (media.demux->waitForData(index, 10)) {
@@ -790,8 +844,16 @@ void MediaProcController::Decoder::decodeFrame(MediaEntries index) {
 
 		SDL_mutexV(media.frameQueuemutex[index]);
 
-		if (!decodeOk)
+		if (!decodeOk) {
+			if (failed) {
+				// End the stream the way a finished file does, so playback stops
+				// and the script moves on instead of waiting on frames forever.
+				sendToLog(LogLevel::Error, "Decoder for stream %d failed %d times in a row (last error %d); ending the stream\n",
+				          stream, consecutiveErrors, lastError);
+				enqueueFrame(index, nullptr);
+			}
 			break;
+		}
 
 		if (flushDecoder) {
 			enqueueFrame(index, nullptr);
