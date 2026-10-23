@@ -1078,20 +1078,25 @@ void FileIO::setLogMode(FileIO::LogMode mode) {
 void FileIO::log(LogLevel level, const char *fmt, va_list args) {
 	// Universal logging interface. Behaviour is platform-dependent.
 #if defined(DROID)
-	if (logMode != LogMode::File) {
-		switch (level) {
-			case LogLevel::Info:
-				__android_log_vprint(ANDROID_LOG_INFO, providerName, fmt, args);
-				break;
-			case LogLevel::Warn:
-				__android_log_vprint(ANDROID_LOG_WARN, providerName, fmt, args);
-				break;
-			case LogLevel::Error:
-				__android_log_vprint(ANDROID_LOG_ERROR, providerName, fmt, args);
-				break;
-		}
-		return;
+	// Logcat always: it is what adb and crash reports read. A log file
+	// (use-logfile, out.txt in the save folder) is written as well, not
+	// instead, or that option silenced logcat from its ons.cfg line on.
+	va_list logcatArgs;
+	va_copy(logcatArgs, args);
+	switch (level) {
+		case LogLevel::Info:
+			__android_log_vprint(ANDROID_LOG_INFO, providerName, fmt, logcatArgs);
+			break;
+		case LogLevel::Warn:
+			__android_log_vprint(ANDROID_LOG_WARN, providerName, fmt, logcatArgs);
+			break;
+		case LogLevel::Error:
+			__android_log_vprint(ANDROID_LOG_ERROR, providerName, fmt, logcatArgs);
+			break;
 	}
+	va_end(logcatArgs);
+	if (logMode != LogMode::File)
+		return;
 #endif
 	switch (level) {
 		case LogLevel::Info:
