@@ -92,7 +92,7 @@ final class CrashReport {
         }
 
         ApplicationExitInfo exit = exits.get(0);
-        if (!isAbnormal(exit.getReason())) {
+        if (!isAbnormal(exit)) {
             return false;
         }
 
@@ -103,7 +103,7 @@ final class CrashReport {
 
         StringBuilder out = new StringBuilder();
         appendHeader(context, out);
-        out.append("Type: ").append(describeReason(exit.getReason())).append("\n");
+        out.append("Type: ").append(describeReason(exit)).append("\n");
         out.append("Description: ").append(exit.getDescription()).append("\n");
         out.append("Importance: ").append(exit.getImportance()).append("\n");
         out.append("Pid: ").append(exit.getPid()).append("\n\n");
@@ -122,7 +122,7 @@ final class CrashReport {
         write(context, out.toString());
 
         prefs.edit().putLong(KEY_LAST_REPORTED, exit.getTimestamp()).apply();
-        Diag.e(C, "previous process died: " + describeReason(exit.getReason())
+        Diag.e(C, "previous process died: " + describeReason(exit)
                 + " (" + exit.getDescription() + ")");
         return true;
     }
@@ -141,22 +141,40 @@ final class CrashReport {
 
     // --- building blocks ----------------------------------------------------
 
-    private static boolean isAbnormal(int reason) {
-        return reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+    /** SIGKILL, the signal an external kill uses. */
+    private static final int SIGKILL = 9;
+
+    private static boolean isAbnormal(ApplicationExitInfo exit) {
+        int reason = exit.getReason();
+        if (reason == ApplicationExitInfo.REASON_CRASH_NATIVE
                 || reason == ApplicationExitInfo.REASON_CRASH
-                || reason == ApplicationExitInfo.REASON_ANR;
+                || reason == ApplicationExitInfo.REASON_ANR) {
+            return true;
+        }
+        // Death by signal. A Java fatal that the platform then SIGKILLs records
+        // as this, status 9, and was never reported. But OEM task killers also
+        // SIGKILL apps in the background, and those are not crashes. Any other
+        // signal is one (SIGSEGV, SIGABRT...); a SIGKILL counts only if the app
+        // was on screen, where no background killer would have touched it.
+        if (reason == ApplicationExitInfo.REASON_SIGNALED) {
+            return exit.getStatus() != SIGKILL
+                    || exit.getImportance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+        }
+        return false;
     }
 
-    private static String describeReason(int reason) {
-        switch (reason) {
+    private static String describeReason(ApplicationExitInfo exit) {
+        switch (exit.getReason()) {
             case ApplicationExitInfo.REASON_CRASH_NATIVE:
                 return "native crash (engine)";
             case ApplicationExitInfo.REASON_CRASH:
                 return "Java crash";
             case ApplicationExitInfo.REASON_ANR:
                 return "not responding";
+            case ApplicationExitInfo.REASON_SIGNALED:
+                return "killed by signal " + exit.getStatus();
             default:
-                return "exit reason " + reason;
+                return "exit reason " + exit.getReason();
         }
     }
 
