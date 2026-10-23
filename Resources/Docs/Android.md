@@ -766,9 +766,9 @@ Resources/Droid/**        manifest, build.gradle, gradle wrapper, res/, 22 Java 
 Support/Droid/**          DroidLifecycle      start-up hints, lifecycle event watch,
                                               timer slack, memory trim, relaunch guard
                           DroidMediaCodec     MediaCodec hwaccel, JNI vm registration
-                          DroidPerfBridge     the Java panel's data and the
-                                              Java-callable functions
-                          DroidPerformanceHint  the ADPF frame-work session
+                          DroidPerfBridge     the Java panel's data, the
+                                              Java-callable functions, and the
+                                              ADPF frame-work session
                           DroidWindow         applySurfaceGeometry
                           DroidProfile        sampling profiler (DEBUG/PROFILE)
 Scripts/ndktoolchain.sh   NDK discovery and wrapper toolchain generation
@@ -794,8 +794,7 @@ Engine/Core/ONScripter.cpp, ONScripter.hpp
 Engine/Core/Command.cpp, CommandExt.cpp
 Engine/Core/Event.cpp                frame loop: background idle and save,
                                      60fps cap, event thread wait, memory trim,
-                                     resize; calls into DroidPerfBridge and
-                                     DroidPerformanceHint
+                                     resize; calls into DroidPerfBridge
 Engine/Core/Loader.cpp, Animation.cpp
 Engine/Components/Window.cpp, Window.hpp
                                      the changeMode path that calls

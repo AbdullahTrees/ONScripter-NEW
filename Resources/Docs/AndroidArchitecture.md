@@ -6,10 +6,9 @@ A proposal for discussion, not a decided plan.
 option B is done. The self-contained Android blocks moved verbatim into
 `Support/Droid/`: the MediaCodec decoder (`DroidMediaCodec`), the surface
 geometry (`DroidWindow`), start-up and lifecycle handling (`DroidLifecycle`),
-and the performance panel bridge and hint session (`DroidPerfBridge`,
-`DroidPerformanceHint`) -- 395 lines out of shared files, 26 added back as
-calls and declarations. The inventory
-below predates that move. What remains inline is the interleaved part: the
+and the performance panel bridge and hint session (`DroidPerfBridge`) -- 395
+lines out of shared files, 26 added back as calls and declarations. The
+inventory below predates that move. What remains inline is the interleaved part: the
 main-loop pieces, the renderer's suspend state and flip checks, and the
 per-platform `FileIO` branches. No hooks interface exists yet.
 

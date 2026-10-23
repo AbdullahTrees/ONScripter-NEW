@@ -2,7 +2,8 @@
  *  DroidPerfBridge.hpp
  *  ONScripter-NEW
  *
- *  The engine's side of the Java performance panel and touch layer.
+ *  The engine's side of the Java performance panel and touch layer, and
+ *  its frame-work reports to Android's performance-hint API.
  *
  *  Consult LICENSE file for licensing terms and copyright holders.
  */
@@ -21,3 +22,7 @@ void droidPerfPublish(std::vector<std::string> lines, uint32_t sectionColor, flo
 
 // Tells the panel to hide; publishing again shows it.
 void droidPerfHide();
+
+// Called once per frame from the engine thread with the frame's period and the
+// part of it spent working. The first call creates the performance-hint session.
+void droidReportFrameWork(uint64_t frameNanos, uint64_t workNanos);

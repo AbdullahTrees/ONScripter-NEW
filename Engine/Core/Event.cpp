@@ -25,7 +25,6 @@
 
 #ifdef DROID
 #include "Support/Droid/DroidPerfBridge.hpp"
-#include "Support/Droid/DroidPerformanceHint.hpp"
 #endif
 
 // Process and thread CPU accounting for the performance counter.

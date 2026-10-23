@@ -970,7 +970,6 @@ HEADERS=(
   'Support/Droid/DroidLifecycle.hpp'
   'Support/Droid/DroidMediaCodec.hpp'
   'Support/Droid/DroidPerfBridge.hpp'
-  'Support/Droid/DroidPerformanceHint.hpp'
   'Support/Droid/DroidProfile.hpp'
   'Support/FileDefs.hpp'
   'Support/FileIO.hpp'
@@ -993,7 +992,6 @@ if [ "$SYS" == "Droid" ]; then
             'Support/Droid/DroidLifecycle.cpp'
             'Support/Droid/DroidMediaCodec.cpp'
             'Support/Droid/DroidPerfBridge.cpp'
-            'Support/Droid/DroidPerformanceHint.cpp'
             'Support/Droid/DroidWindow.cpp')
 elif [ "$SYS" == "MinGW" ]; then
   SOURCES+=('Resources/Support/WinRes.rc.in')
