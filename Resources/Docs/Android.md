@@ -721,6 +721,17 @@ Do not point the fallback environment at the fallback root itself: native
 `getLaunchDir()` would append a second `ONScripter-RU`, making all existing saves
 appear to vanish after an upgrade.
 
+**The global data is written when the app goes to the background.** `saveAll`
+writes `envdata`, `gloval.sav` and `readlbl.sav` (settings, global variables, the
+read-text record skip uses), and the engine calls it only from a slot save,
+`reset`, and `cleanLabel` on quit. Android rarely lets the quit run: a recents
+swipe kills the process about 100-150 ms after `onDestroy` on ColorOS, and a
+low-memory kill gives no warning. On the OnePlus Pad the files had not been
+written for five days of sessions ended that way, so everything outside the save
+slots was being lost. The background block in `waitEvent` now calls `saveAll`
+once per stay in the background; on the Pad the files are written within 70 ms
+of pressing Home.
+
 ### Diagnosing access from the shell
 
 `run-as` cannot answer whether the app can read shared storage. It runs in a
@@ -1150,12 +1161,16 @@ then not reproduced across two deliberate attempts at 27 s and 70 s asleep. Same
 family as the resize bug: started before the display was ready.
 
 **Teardown overruns the join and aborts.** SDL parks the engine thread in
-`nativePause()` *before* `onDestroy` sends the quit, so `mSDLThread.join(1000)`
-in `SDLActivity` expires and the engine's shutdown — async queues, GPU release —
-runs on after the window is destroyed, aborting in `hwuiTask1` with `FORTIFY:
-pthread_mutex_lock called on a destroyed mutex`. Intermittent, and likelier the
-more there is to tear down. Not reachable via Back any more, still reachable by
-swiping the app from recents.
+`nativePause()`; `onDestroy` sends the quit, waits `mSDLThread.join(1000)`, and
+then `nativeQuit()` destroys SDL's activity and lifecycle mutexes and its
+lifecycle semaphore. An engine shutdown that outlives the join -- async queues,
+GPU release -- then locks one of them and aborts with `FORTIFY:
+pthread_mutex_lock called on a destroyed mutex`. `SDLActivity.onDestroy` now
+skips `nativeQuit()` while the thread is alive, since the process is ending
+anyway. Fixed by analysis, not yet observed fixed: on the OnePlus Pad ColorOS
+kills the process about 150 ms after `onDestroy`, before the join can expire, so
+the abort window is never reached there. Re-check on a device that lets the
+process run on, then remove this entry.
 
 **Half the foreground CPU goes on shaders the GPU never runs.** A `simpleperf`
 profile of the engine idling on the title screen, after the frame rate was
