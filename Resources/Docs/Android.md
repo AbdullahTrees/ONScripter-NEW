@@ -491,6 +491,30 @@ its buttons.
 | Two-finger drag | Wheel, proportional | 100 px of finger per tick, with momentum |
 | Three-finger tap | Middle click in the backlog, skip elsewhere | Context-dependent |
 | Scrollbar arrow (backlog) | Page up/down, repeating while held | Backlog only |
+| Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Horizontal only |
+
+A two-finger touch commits to an axis once it passes the touch slop: vertical
+scrolls, horizontal is a swipe. Before that, a quick sideways swipe never
+counted as moving and fired a two-finger tap's right click.
+
+The swipes were three-finger in the SDL2 handler this layer replaced, which also
+had swipe down send Tab (the backlog, in generic ONScripter games) and swipe up
+mute. They moved to two fingers because of the systems below. The vertical ones
+were dropped: vertical is scrolling, a two-finger drag down already opens the
+backlog, and this script binds Tab in the novel's click-wait (`*text_cwlp`,
+`gettab`) to `*log_jump_next_chapter`, so that swipe asked to skip story. Mute
+is in the game's menu.
+
+**Some systems take three-finger touches away.** OnePlus and OPPO (ColorOS /
+OxygenOS) claim every touch of three or more fingers for their own gestures --
+screenshot, area screenshot, Flash Memory -- and send the app `ACTION_CANCEL`.
+On the OnePlus Pad no three- or four-finger touch ever reaches the game, which
+logs `gesture: THREE (n fingers) cancelled by the system` for each, so the
+backlog's jump-to-line has no touch route there. On the Redmi Note 11, running a
+non-MIUI system, the same three-finger tap jumps to the line. No app API can opt
+out of OEM gestures; the system's own game setting (`three_finger_prevent_game_new`,
+for apps added to the Games app) or turning the gestures off in Settings are the
+only ways round it.
 
 Two details are worth knowing before changing any of it. The engine groups
 simultaneous fingers within 80 ms to decide a button, so a two-finger tap is two
@@ -1752,8 +1776,10 @@ reasoned about -- though the claim it rests on was measured rather than assumed:
 Behaviours never exercised, as opposed to the hardware axes above: incoming
 phone calls; recovery after Android kills the backgrounded process outright,
 which is now much rarer but still ends the session with no autosave to return
-to; and whether the three-finger swipes reach the intended engine state in every
-mode — they fire and are logged, which is all that has been confirmed.
+to. The gestures have been checked in a scene and in the backlog on the Pad and
+the Redmi (two-finger swipes toggling skip and auto, the scrollbar arrows paging,
+the three-finger tap opening the jump prompt on the Redmi), but not in every
+mode the script has.
 
 Split screen and floating windows *have* been exercised on the tablet, along
 with rotation and cold start against a sleeping display, and the canvas geometry

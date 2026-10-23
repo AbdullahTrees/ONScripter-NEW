@@ -18,7 +18,7 @@ import org.libsdl.app.SDLActivity;
  * right-click on its own. What it cannot do under SDL3 is gestures -- the
  * multi-gesture branch of ONScripter::touchEvent opens with
  * "#if defined(ONS_USE_SDL3) return false;", leaving two-finger scrolling and
- * every three-finger swipe as dead code. This class adds those, and a
+ * the multi-finger swipes as dead code. This class adds those, and a
  * long-press alternative to the two-finger right-click.
  *
  * Which events reach the engine at all is the part that constrains the design.
@@ -185,6 +185,14 @@ final class TouchInput {
     /** Pixels per second still to be spent on the glide; positive is downward. */
     private float flingVelocity;
     private boolean multiMoved;
+    /**
+     * Set once two fingers travel past the slop: true commits the touch to a
+     * horizontal swipe, false to vertical scrolling. Until then it is neither.
+     */
+    private boolean axisLocked;
+    private boolean horizontal;
+    /** Fingers down at the last pointer-down, for the log. */
+    private int fingers;
     /** Whether startX/startY have been set by a real touch yet. */
     private boolean hasPoint;
 
@@ -239,7 +247,7 @@ final class TouchInput {
     TouchInput(ViewConfiguration config, SurfaceMapper mapper) {
         this.mapper = mapper;
         this.touchSlop = config.getScaledTouchSlop();
-        // Deliberately larger than the tap slop: three fingers drift more than
+        // Deliberately larger than the tap slop: several fingers drift more than
         // one, and a swipe should not fire while the user is still deciding.
         this.swipeThreshold = config.getScaledTouchSlop() * 6;
     }
@@ -278,6 +286,12 @@ final class TouchInput {
                 endSingle(x, y);
                 break;
             case MotionEvent.ACTION_CANCEL:
+                // The system takes a touch away when one of its own gestures
+                // claims it -- OEM three-finger screenshots, for one. Say so, or
+                // the gesture just appears not to work.
+                if (state != State.IDLE && state != State.SPENT) {
+                    Diag.i(C, "gesture: " + state + " (" + fingers + " fingers) cancelled by the system");
+                }
                 cancel();
                 break;
             default:
@@ -383,6 +397,7 @@ final class TouchInput {
         velocity.addMovement(event);
 
         int count = event.getPointerCount();
+        fingers = count;
         state = count >= 3 ? State.THREE : State.TWO;
         float[] centre = centroid(event);
         startX = centre[0];
@@ -391,6 +406,8 @@ final class TouchInput {
         startTime = event.getEventTime();
         lastScrollY = centre[1];
         multiMoved = false;
+        axisLocked = false;
+        horizontal = false;
     }
 
     private void move(MotionEvent event, float x, float y) {
@@ -413,8 +430,16 @@ final class TouchInput {
                     velocity.addMovement(event);
                 }
                 float[] centre = centroid(event);
-                if (Math.abs(centre[1] - startY) > touchSlop) {
+                if (!axisLocked && (Math.abs(centre[0] - startX) > touchSlop
+                        || Math.abs(centre[1] - startY) > touchSlop)) {
+                    // Commit to one axis, so a sideways swipe neither scrolls
+                    // nor resolves as a two-finger tap.
+                    axisLocked = true;
+                    horizontal = Math.abs(centre[0] - startX) > Math.abs(centre[1] - startY);
                     multiMoved = true;
+                }
+                if (!axisLocked || horizontal) {
+                    break;
                 }
                 float dy = centre[1] - lastScrollY;
                 if (Math.abs(dy) >= SCROLL_MIN_EMIT_PX) {
@@ -444,7 +469,10 @@ final class TouchInput {
     private void resolveMulti(MotionEvent event) {
         long held = event.getEventTime() - startTime;
 
-        if (state == State.TWO && !multiMoved && held < TAP_MS) {
+        if (state == State.TWO && horizontal) {
+            float[] centre = centroid(event);
+            swipe(centre[0] - startX);
+        } else if (state == State.TWO && !multiMoved && held < TAP_MS) {
             Diag.i(C, "gesture: two-finger tap -> right click");
             click(FINGERS_RIGHT, startX, startY);
         } else if (state == State.THREE && !multiMoved && held < TAP_MS) {
@@ -459,11 +487,12 @@ final class TouchInput {
                 Diag.i(C, "gesture: three-finger tap -> skip");
                 key(KeyEvent.KEYCODE_S, true);
             }
-        } else if (state == State.THREE && multiMoved) {
-            float[] centre = centroid(event);
-            swipe(centre[0] - startX, centre[1] - startY);
         } else if (state == State.TWO && multiMoved) {
             startFling(event);
+        } else if (state == State.THREE) {
+            // Only a quick, still tap means anything with three fingers.
+            Diag.i(C, "gesture: " + fingers + "-finger touch ignored, held " + held + " ms"
+                    + (multiMoved ? ", moved" : ""));
         }
 
         if (state != State.IDLE) {
@@ -633,31 +662,31 @@ final class TouchInput {
     }
 
 
-    private void swipe(float dx, float dy) {
-        if (Math.abs(dx) < swipeThreshold && Math.abs(dy) < swipeThreshold) {
+    /**
+     * A sideways two-finger swipe: right skips, left toggles auto mode.
+     *
+     * The directions are the SDL2 handler's, which used three fingers. Two,
+     * because OnePlus and OPPO cancel every three-finger touch for their own
+     * gestures, so three-finger swipes never reached the game there. Its
+     * vertical swipes are not carried over: vertical is scrolling, a two-finger
+     * drag down already opens the backlog, and the Tab its swipe down sent means
+     * "jump to the next chapter" in this script's click-wait.
+     *
+     * Skip is Alt+S rather than ONS_SCANCODE_SKIP, a synthetic value above
+     * SDL_NUM_SCANCODES that no keyboard can produce; the engine accepts both.
+     */
+    private void swipe(float dx) {
+        if (Math.abs(dx) < swipeThreshold) {
+            Diag.i(C, "gesture: two-finger swipe too short (" + (int) dx + " px, needs "
+                    + swipeThreshold + ")");
             return;
         }
-
-        // The directions the SDL2 handler used, expressed with real keys.
-        // ONS_SCANCODE_SKIP and ONS_SCANCODE_MUTE are synthetic values above
-        // SDL_NUM_SCANCODES that no keyboard can produce; the engine accepts
-        // Alt+S and Alt+M for the same actions.
-        if (Math.abs(dx) > Math.abs(dy)) {
-            if (dx > 0) {
-                Diag.i(C, "gesture: three-finger swipe right -> skip");
-                key(KeyEvent.KEYCODE_S, true);
-            } else {
-                Diag.i(C, "gesture: three-finger swipe left -> auto");
-                key(KeyEvent.KEYCODE_A, false);
-            }
+        if (dx > 0) {
+            Diag.i(C, "gesture: two-finger swipe right -> skip");
+            key(KeyEvent.KEYCODE_S, true);
         } else {
-            if (dy > 0) {
-                Diag.i(C, "gesture: three-finger swipe down -> backlog");
-                key(KeyEvent.KEYCODE_TAB, false);
-            } else {
-                Diag.i(C, "gesture: three-finger swipe up -> mute");
-                key(KeyEvent.KEYCODE_M, true);
-            }
+            Diag.i(C, "gesture: two-finger swipe left -> auto");
+            key(KeyEvent.KEYCODE_A, false);
         }
     }
 
