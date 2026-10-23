@@ -1299,7 +1299,19 @@ void ONScripter::waitEvent(int count, bool nopPreferred, const std::function<boo
 		const auto backgroundWake = mainThreadWork.snapshot();
 		if (droidInBackground.load(std::memory_order_acquire)) {
 			allow_rendering = false;
+			// The global data -- global variables, read text, settings -- is
+			// otherwise written only by a slot save and on quit. Android ends a
+			// backgrounded app without running the quit: a recents swipe kills
+			// it about 100 ms after onDestroy, a low-memory kill with no warning
+			// at all. So write it once on the way into the background, the last
+			// point where this thread reliably still runs.
+			if (!droidSavedForBackground && initialised()) {
+				saveAll(true);
+				droidSavedForBackground = true;
+			}
 			mainThreadWork.waitUntil(backgroundWake, WorkSchedule::now() + DROID_BACKGROUND_IDLE_MS * NANOS_PER_MILLISECOND);
+		} else {
+			droidSavedForBackground = false;
 		}
 
 		// Android asks for memory back on its own schedule, including as the

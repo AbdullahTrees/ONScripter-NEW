@@ -923,6 +923,9 @@ private:
 	// thread, which is the only thread allowed to free GPU objects.
 	std::atomic<bool> droidTrimRequested{false};
 	void droidTrimMemory();
+	// Whether this stay in the background has saved the global data yet.
+	// Render thread only.
+	bool droidSavedForBackground{false};
 	// currentInputContext(), republished each frame for the Java input layer,
 	// which reads it from its own thread. An atomic rather than letting Java read
 	// the flags directly: they belong to the render thread.
