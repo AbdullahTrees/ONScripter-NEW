@@ -843,11 +843,13 @@ is that path.
 
 Two things to know:
 
-**`--use-logfile` turns logcat output off.** The Android branch in `FileIO::log`
-is guarded by `logMode != LogMode::File`, so file mode falls through to
-`stdout`/`stderr` instead. Those are reopened onto `out.txt` and `err.txt` in
-`getStorageDir()` — see *Where saves go* for what that resolves to. Development builds
-(`#ifndef PUBLIC_RELEASE`) set `LogMode::Console`, which still reaches logcat.
+**`--use-logfile` adds a log file; logcat stays on.** In file mode `FileIO::log`
+writes to logcat and then to `stdout`/`stderr`, which are reopened onto
+`out.txt` and `err.txt` in `getStorageDir()` (`<root>/ONScripter-RU/SaveData/`
+— see *Where saves go*). It used to write the file instead of logcat, so an
+`ons.cfg` carrying the line silenced logcat from that line on, and lost the lines
+logged between it and the reopen. Development builds (`#ifndef PUBLIC_RELEASE`)
+set `LogMode::Console`, which reaches logcat too.
 
 **Java-side crashes are logged separately.** `Diag.installCrashHandler`, wired up
 from `ONSApplication`, logs uncaught exceptions on `ONSJava`, writes a report,
@@ -1116,24 +1118,24 @@ done — the git log is the record of what was done.
 
 **Hardware video decode does not survive backgrounding.** Android hands out
 `MediaCodec` instances from a small global pool and reclaims them from apps in
-the background. The engine cannot survive that: it never releases the codec on
-pause, and it cannot rebuild a decoder mid-playback — looping only seeks the
-demuxer and deliberately keeps the codec alive (`Engine/Media/Demux.cpp`, "we
-don't need to flush codec buffers in that case"). Every call into the dead codec
-then returns `AVERROR_EXTERNAL`, which `Decoder::receiveAvailableFrames` treats
-as recoverable and reports as success, so `sendPacket`'s `EAGAIN` branch spins on
-it forever: black screen, ~140% CPU across two threads, ~15k log lines a second,
-no recovery short of a restart.
+the background. The engine never releases the codec on pause, and it cannot
+rebuild a decoder mid-playback: looping only seeks the demuxer and deliberately
+keeps the codec alive (`Engine/Media/Demux.cpp`, "we don't need to flush codec
+buffers in that case"). Hardware decode is off by default on Android
+(`--hwdecoder off` from the launcher), but an `ons.cfg` line can turn it on.
 
-Worked around by passing `--hwdecoder off`, so no `MediaCodec` is ever created.
-The real fix is to release the codec on background and rebuild it on resume,
-seeking back to the paused position — which needs three things the media layer
-does not have: decoder re-creation, seeking to an arbitrary timestamp (only
-seek-to-zero-for-loop exists), and re-syncing video against audio and subtitles.
+It used to hang the game: every call into the reclaimed codec returned
+`AVERROR_EXTERNAL`, which `Decoder::receiveAvailableFrames` reported as success,
+so `sendPacket`'s `EAGAIN` branch spun forever (black screen, ~140% CPU, ~15k log
+lines a second). A decoder now ends its stream after 16 decode errors in a row,
+or 2 s refusing input with nothing to drain, logging `Decoder for stream N failed
+...; ending the stream` -- so the video stops early and the script carries on.
+That holds for any decoder that stops working, not only `MediaCodec`.
 
-Independently, a decoder that fails should not be reported as success. Treating a
-fatal error as recoverable is what turns a dead codec into an unbounded spin, and
-would do the same for any other fatal decode error.
+Surviving the reclaim needs the codec released on background and rebuilt on
+resume, seeking back to the paused position: decoder re-creation, seeking to an
+arbitrary timestamp (only seek-to-zero-for-loop exists), and re-syncing video
+against audio and subtitles, none of which the media layer has.
 
 **One stale frame when a window resizes.** The resize is handled on the event,
 but a frame can already be in flight with the previous canvas, so entering a
@@ -1154,11 +1156,6 @@ runs on after the window is destroyed, aborting in `hwuiTask1` with `FORTIFY:
 pthread_mutex_lock called on a destroyed mutex`. Intermittent, and likelier the
 more there is to tear down. Not reachable via Back any more, still reachable by
 swiping the app from recents.
-
-**`CrashReport.isAbnormal()` misses `REASON_SIGNALED`.** A Java fatal that the
-platform then SIGKILLs is recorded as `reason=2 (SIGNALED) status=9` and never
-reported. Note a Back-triggered exit records as `reason=1 (EXIT_SELF)`, so
-crashes during a voluntary exit are invisible by design.
 
 **Half the foreground CPU goes on shaders the GPU never runs.** A `simpleperf`
 profile of the engine idling on the title screen, after the frame rate was
@@ -1251,15 +1248,6 @@ the value through the end of its line, including spaces. Entries are parsed
 separately, so a missing value cannot consume the next setting, and unknown
 keys are ignored together with their values. A saved `root=` matching the
 launcher's `--root` no longer produces a redefinition warning.
-
-**`use-logfile` sends the engine log nowhere on Android.** The option switches
-`FileIO::log` to `LogMode::File`, which on Android skips `__android_log_vprint`
-and writes to stdout and stderr. Nothing redirects those to a file there, so
-from that `ons.cfg` line onwards the engine log reaches neither logcat nor
-`out.txt`. Found on the OnePlus Pad, whose `ons.cfg` carries the line: its
-startup log stops right after `Parsing command-line options`, while SDL's own
-lines keep arriving. Either open a real log file on Android or ignore the
-option there.
 
 ### Performance
 
