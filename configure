@@ -987,7 +987,8 @@ HEADERS=(
 
 if [ "$SYS" == "Droid" ]; then
   SOURCES+=('Support/Droid/DroidProfile.cpp'
-            'Support/Droid/DroidMediaCodec.cpp')
+            'Support/Droid/DroidMediaCodec.cpp'
+            'Support/Droid/DroidWindow.cpp')
 elif [ "$SYS" == "MinGW" ]; then
   SOURCES+=('Resources/Support/WinRes.rc.in')
 fi
