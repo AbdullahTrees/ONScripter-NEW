@@ -475,18 +475,12 @@ final class TouchInput {
         } else if (state == State.TWO && !multiMoved && held < TAP_MS) {
             Diag.i(C, "gesture: two-finger tap -> right click");
             click(FINGERS_RIGHT, startX, startY);
-        } else if (state == State.THREE && !multiMoved && held < TAP_MS) {
-            // Three fingers mean different things in different places, which is
-            // only expressible now that the engine can say where we are. In the
-            // backlog the script wants a middle click, which jumps the story to
-            // the line under the finger -- its own help text says as much.
-            if (inBacklog()) {
-                Diag.i(C, "gesture: three-finger tap -> jump to line");
-                click(FINGERS_MIDDLE, startX, startY);
-            } else {
-                Diag.i(C, "gesture: three-finger tap -> skip");
-                key(KeyEvent.KEYCODE_S, true);
-            }
+        } else if (state == State.THREE && !multiMoved && held < TAP_MS && inBacklog()) {
+            // The backlog wants a middle click, which jumps the story to the line
+            // under the finger -- its own help text says as much. Elsewhere a
+            // three-finger tap does nothing: skip has the two-finger swipe.
+            Diag.i(C, "gesture: three-finger tap -> jump to line");
+            click(FINGERS_MIDDLE, startX, startY);
         } else if (state == State.TWO && multiMoved) {
             startFling(event);
         } else if (state == State.THREE) {

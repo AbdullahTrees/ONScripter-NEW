@@ -3,6 +3,7 @@ package org.umineko_project.onscripter_ru;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
@@ -11,6 +12,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 import java.io.File;
 import java.util.Arrays;
@@ -157,6 +159,31 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
         // begun shutting down. Swallow the press rather than tearing the
         // activity down underneath it.
         Diag.i(C, "back pressed while engine not ready; ignoring");
+    }
+
+    /**
+     * The Back button, as opposed to the Back gesture.
+     *
+     * Gesture navigation hands Back straight to the back dispatcher, which
+     * reaches onSystemBack. Three-button navigation, and hardware or keyboard
+     * Back keys, deliver KEYCODE_BACK as a key event instead, which goes to the
+     * focused view first: SDL's surface consumes it, passes it to the engine as
+     * SDL_SCANCODE_AC_BACK, which nothing handles, and reports it handled -- so
+     * the dispatcher never sees it and Back did nothing at all. Taken here, at
+     * the activity, before any view.
+     *
+     * A game controller's Back is left to SDL, which maps its buttons itself.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                && !SDLControllerManager.isDeviceSDLJoystick(event.getDeviceId())) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                onSystemBack();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

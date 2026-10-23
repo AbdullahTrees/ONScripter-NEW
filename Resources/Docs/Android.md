@@ -489,7 +489,8 @@ its buttons.
 | Two-finger tap | Right click | Menu |
 | Long press | Right click | 400 ms, held still |
 | Two-finger drag | Wheel, proportional | 100 px of finger per tick, with momentum |
-| Three-finger tap | Middle click in the backlog, skip elsewhere | Context-dependent |
+| Three-finger tap | Middle click (jump to line) | Backlog only; nothing elsewhere |
+| System Back (gesture, button or key) | Right click | `ONSActivity.onSystemBack` |
 | Scrollbar arrow (backlog) | Page up/down, repeating while held | Backlog only |
 | Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Horizontal only |
 
@@ -522,7 +523,17 @@ finger-ups in quick succession rather than a particular finger id. And a left
 click resolves against `hoveringButton`, which only `mouseMoveEvent` updates, so
 every click has to be preceded by a move or it hits nothing.
 
-The last two rows change meaning by where the game is. They ask the engine
+**Back arrives two ways.** The gesture goes to the back dispatcher, which calls
+`onSystemBack`. The three-button bar's Back, and hardware or keyboard Back keys,
+arrive as `KEYCODE_BACK` key events, which go to the focused view first: SDL's
+surface consumed them, sent the engine `SDL_SCANCODE_AC_BACK`, which nothing
+handles, and reported them handled, so the dispatcher never ran and Back did
+nothing on the OnePlus Pad's button bar. This predates the 1.9 move to an
+AndroidX callback; the earlier platform callback missed it the same way.
+`ONSActivity.dispatchKeyEvent` now takes the key at the activity, before any
+view, except from game controllers, whose buttons SDL maps itself.
+
+The three-finger tap and the scrollbar arrows only act in the backlog. They ask the engine
 through `TouchInput.nativeInputContext`, which returns the mask described in
 `ONScripter::InputContext` -- see `currentInputContext` for how the script's own
 `get*_flag` declarations name the screen. Outside the backlog the scrollbar
