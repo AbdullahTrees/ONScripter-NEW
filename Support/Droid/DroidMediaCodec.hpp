@@ -1,6 +1,6 @@
 /**
  *  DroidMediaCodec.hpp
- *  ONScripter-RU
+ *  ONScripter-NEW
  *
  *  Hardware video decoding through Android's MediaCodec.
  *

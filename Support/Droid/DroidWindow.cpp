@@ -1,6 +1,6 @@
 /**
  *  DroidWindow.cpp
- *  ONScripter-RU
+ *  ONScripter-NEW
  *
  *  Android window geometry: deriving the canvas from the surface.
  *

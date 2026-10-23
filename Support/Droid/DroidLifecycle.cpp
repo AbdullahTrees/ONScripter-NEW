@@ -1,6 +1,6 @@
 /**
  *  DroidLifecycle.cpp
- *  ONScripter-RU
+ *  ONScripter-NEW
  *
  *  Android start-up and lifecycle handling for ONScripter.
  *

@@ -1,6 +1,6 @@
 /**
  *  DroidPerfBridge.hpp
- *  ONScripter-RU
+ *  ONScripter-NEW
  *
  *  The engine's side of the Java performance panel and touch layer.
  *

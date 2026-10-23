@@ -1,6 +1,6 @@
 /**
  *  DroidPerformanceHint.hpp
- *  ONScripter-RU
+ *  ONScripter-NEW
  *
  *  Reports the engine thread's frame work to Android's performance-hint API.
  *
