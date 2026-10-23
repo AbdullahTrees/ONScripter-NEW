@@ -1,7 +1,17 @@
 # Android architecture: where the platform glue should live
 
-A proposal for discussion, not a decided plan. Nothing here has been
-implemented.
+A proposal for discussion, not a decided plan.
+
+**Status (2026-10-23):** the first, behaviour-preserving part of step 1 under
+option B is done. The self-contained Android blocks moved verbatim into
+`Support/Droid/`: the MediaCodec decoder (`DroidMediaCodec`), the surface
+geometry (`DroidWindow`), start-up and lifecycle handling (`DroidLifecycle`),
+and the performance panel bridge and hint session (`DroidPerfBridge`,
+`DroidPerformanceHint`) -- 395 lines out of shared files, 26 added back as
+calls and declarations. The inventory
+below predates that move. What remains inline is the interleaved part: the
+main-loop pieces, the renderer's suspend state and flip checks, and the
+per-platform `FileIO` branches. No hooks interface exists yet.
 
 ## The question
 
