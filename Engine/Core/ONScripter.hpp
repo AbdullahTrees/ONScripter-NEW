@@ -922,7 +922,10 @@ private:
 	// Android asked for memory back. Set from the watch, acted on by the render
 	// thread, which is the only thread allowed to free GPU objects.
 	std::atomic<bool> droidTrimRequested{false};
+	// Defined in Support/Droid/DroidLifecycle.cpp.
 	void droidTrimMemory();
+	void droidConfigureSDL(); // before SDL_Init: hints
+	void droidAttachSDL();    // after SDL_Init: lifecycle watch, timer slack
 	// Whether this stay in the background has saved the global data yet.
 	// Render thread only.
 	bool droidSavedForBackground{false};

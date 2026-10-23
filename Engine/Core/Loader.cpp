@@ -17,6 +17,10 @@
 #include "Support/Unicode.hpp"
 #include "Resources/Support/Version.hpp"
 
+#ifdef DROID
+#include "Support/Droid/DroidLifecycle.hpp"
+#endif
+
 #include <unistd.h>
 #ifdef WIN32
 #include <windows.h>
@@ -855,23 +859,7 @@ int main(int argc, char **argv) {
 	initFileIO();
 
 #ifdef DROID
-	// Attempt to launch an already running ons (by tapping on the icon) right after the installation
-	// will cause the library not to be loaded and reused without state initialisation.
-	// We must prevent this somehow and at any cost.
-	pid_t currentPid = getpid();
-	static pid_t previousPid;
-	FileIO::setLogMode(FileIO::LogMode::Unspecified);
-	sendToLog(LogLevel::Info, "Launched with pid %d, previous pid %d\n", currentPid, previousPid);
-	if (currentPid == previousPid) {
-		sendToLog(LogLevel::Error, "Detected same pids, aborting!\n");
-		// We cannot call the normal exit function here since we already have broken state for many reasons.
-		// Additionally a new library instance is already being loaded and we are merely awaiting a kill.
-		// For this reason we just quit silently and return a successful error code.
-		// We should be calling standard std::quick_exit or _Exit functions but neither is exported :/.
-		// Yet according to AOSP _exit appears to be _Exit alias and it actually works.
-		_exit(0);
-	}
-	previousPid = currentPid;
+	droidExitIfRelaunched();
 #endif
 
 	requestHighMemoryUsage();
