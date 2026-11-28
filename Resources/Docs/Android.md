@@ -1756,6 +1756,81 @@ the load work.
 
 ### Features
 
+**Check for updates.** Android users install the APK by hand, so they fall behind
+the weekly releases. The app should look at the latest GitHub release at most
+once every 7 days, and offer the update when it is newer than the installed
+build. The check can be turned off. Everything lives in the Java layer; the
+engine is not involved.
+
+- *Source.* `GET https://api.github.com/repos/AbdullahTrees/ONScripter-NEW/releases/latest`
+  returns `tag_name` (`v1.10`), the release notes and the assets. The ones that
+  matter are `onscripter-new-android.apk` and `SHA256SUMS.txt`. The
+  unauthenticated limit is 60 requests an hour per IP, far above one check a
+  week. Make the owner/repo a `buildConfigField` rather than a literal, so a
+  fork's builds don't offer upstream's APK.
+- *Comparing.* Strip the `v` and compare the dotted parts as numbers against
+  `versionName`: `1.10` is newer than `1.9`, which a string compare gets
+  wrong. Ignore drafts and prereleases (`/latest` already does).
+- *When.* Store the last check time in `SharedPreferences`. Run the check off
+  the main thread from `SetupActivity`, so it never delays the engine's start,
+  and show the prompt the next time that screen or the settings screen is
+  showing, never over the running game. A network failure just waits for the
+  next window; it never prompts.
+- *Prompt.* Version, release notes, and **Update**, **Later** and **Skip this
+  version**. *Skip* stores the tag, so that release never asks again. The
+  settings screen (next item) holds the on/off switch and a "Check now" button.
+- *Installing.* There are two routes. The simple one opens the release page in
+  the browser: it needs no new permission, and the system installer does the
+  rest. The in-app one downloads the APK, checks it against `SHA256SUMS.txt` and
+  installs through a `PackageInstaller` session. That needs
+  `REQUEST_INSTALL_PACKAGES` and the user's "Install unknown apps" grant. Either
+  way Android only accepts an update signed with the same key, so debug and
+  self-signed builds would fail with "App not installed". Skip the check when
+  `BuildConfig.DEBUG` is set, or compare the app's own signing certificate with
+  the pinned release certificate before offering an in-app install.
+- *Permissions.* The app has no `INTERNET` permission today; the check adds it.
+  The off switch is also the privacy switch, since every check sends the
+  device's IP to GitHub.
+- *Open question.* Each release also ships `onscripter-new-android-assets.zip`.
+  If an APK update can require new loose assets in the game folder, the prompt
+  has to say so. Updating only the APK would otherwise leave a mismatched install.
+
+**An Android settings screen, and a way to reach it.** A screen for Android-only
+options: the update check above, controller settings, and anything else that
+belongs to the Java layer rather than the game. It needs an entry point that
+takes no space on screen, because the engine owns the whole canvas. Modern
+Android also has no menu key (the three-dot button on the old navigation bar).
+The routes that cost nothing on screen:
+
+- *Long-press the launcher icon.* A second static shortcut, "Settings", next to
+  the existing "Change game folder" one in `res/xml/shortcuts.xml`. This is the
+  standard modern replacement for the menu key. It only works while the game is
+  not in front.
+- *System App info.* Give the settings activity an intent filter for
+  `android.intent.action.APPLICATION_PREFERENCES`. Settings → Apps → this app
+  then shows a gear that opens it. This costs nothing, but few users look there.
+- *In game: a two-finger long press.* Two fingers held still for about 800 ms.
+  Nothing uses that today: `TouchInput` treats two fingers lifted within
+  `TAP_MS` (300 ms) as a right click, and a still two-finger hold beyond that
+  does nothing. Two fingers also survive the OEM gesture capture that cancels
+  three-finger touches on OnePlus and OPPO (see *Touch input*). Give a short
+  vibration on recognition, so the user knows it fired without a canvas overlay.
+- *Controllers.* A button combination (for example, Select held with Start), so
+  gamepad and Android TV (`isAndroidTV`) users can reach the controller settings
+  they are most likely to need.
+
+Rejected: three or more fingers (OEMs take them), edge swipes (the system's
+back and navigation gestures; Back is already the right click), volume keys
+(they control volume), a persistent notification or Quick Settings tile (clutter
+for one rarely used screen), and an entry in the game's own menus (game data,
+and every build must look the same).
+
+The screen opens as an activity over `ONSActivity`, so the engine sees the same
+pause as backgrounding, including the global-data save. Options the engine reads
+only at start-up have to say they apply on the next launch, or restart through
+`RestartActivity`. Like the storage paths, they reach the engine as arguments
+(see *Why paths are passed as arguments, not environment variables*).
+
 **The desktop performance counter forces a full scene flush every frame it is
 visible.** Android no longer does, because there the panel is a view (see
 [the counter](#the-on-screen-performance-counter)). On the desktop `waitEvent`
