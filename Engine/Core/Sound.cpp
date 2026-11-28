@@ -456,6 +456,7 @@ int ONScripter::playSound(const char *filename, int format, bool loop_flag, int 
 			if (format & SOUND_KEEP_CURRENT_MUSIC)
 				stopCurrentMusicForReplacement();
 
+			noteMusicVolumeApplied(music_volume, false);
 			setMusicVolume(music_volume, volume_on_flag);
 			Mix_HookMusicFinished(musicFinishCallback);
 			if (Mix_PlayMusic(music_info_local, loop_flag ? -1 : 0) == 0) {
@@ -592,9 +593,10 @@ int ONScripter::playWave(const std::shared_ptr<Wrapped_Mix_Chunk> &chunk, int fo
 
 	if (channel < ONS_MIX_CHANNELS)
 		setVolume(channel, channelvolumes[channel], volume_on_flag);
-	else if (channel == MIX_BGM_CHANNEL)
+	else if (channel == MIX_BGM_CHANNEL) {
+		noteMusicVolumeApplied(music_volume, true);
 		setVolume(MIX_BGM_CHANNEL, music_volume, volume_on_flag);
-	else
+	} else
 		setVolume(channel, se_volume, volume_on_flag);
 
 	if (lipsChannels[channel].has())
@@ -640,6 +642,7 @@ int ONScripter::playSequencedMusic(bool loop_flag) {
 	if (seqmusic_cmd)
 		seqmusic_looping = 0;
 #endif
+	noteMusicVolumeApplied(music_volume, false);
 	setMusicVolume(music_volume, volume_on_flag);
 	Mix_PlayMusic(seqmusic_info, seqmusic_looping);
 	current_cd_track = -2;
@@ -651,6 +654,111 @@ int ONScripter::playingMusic() {
 	return (audio_open_flag && (Mix_GetMusicHookData() || Mix_Playing(MIX_BGM_CHANNEL) == 1 || Mix_PlayingMusic() == 1)) ? 1 : 0;
 }
 
+/*
+ * BGM volume smoothing.
+ *
+ * Changing the gain of a stream that is already playing is a step in the
+ * output: between two consecutive samples the signal jumps from sample*old
+ * to sample*new, and that discontinuity is a click. The script drops the BGM
+ * from 7 to 2 out of 100 in a single call when the message browser opens, and
+ * restores it the same way on the way out -- down to 29% of the amplitude,
+ * between one sample and the next. That is the pop.
+ *
+ * A large change is therefore walked to its target in MusicRampSteps steps.
+ * A small one is applied at once, deliberately: a script fading the volume
+ * itself already arrives as many small steps, one per frame, and smoothing
+ * those would add lag to a fade that is smooth to begin with.
+ *
+ * The walk runs on an SDL timer rather than the engine's frame loop because
+ * four steps at 60 Hz is still four discontinuities; 5 ms steps put each one
+ * under a decibel, where it stops being a click and becomes a fade.
+ */
+namespace {
+constexpr double MusicRampMinDelta  = 2.0; // out of DEFAULT_VOLUME
+constexpr uint32_t MusicRampStepMs  = 5;
+constexpr uint32_t MusicRampSteps   = 12;
+} // namespace
+
+void ONScripter::applyMusicVolume(double level, bool onChannel) {
+	if (onChannel)
+		setVolume(MIX_BGM_CHANNEL, level, volume_on_flag);
+	else
+		setMusicVolume(level, volume_on_flag);
+}
+
+uint32_t ONScripter::musicVolumeRampTick(void * /*data*/, SDL_TimerID /*id*/, uint32_t interval) {
+	auto &ramp = ons.music_ramp;
+	std::lock_guard<std::mutex> guard(ramp.lock);
+	if (ramp.stepsLeft == 0) {
+		ramp.timer = 0;
+		return 0;
+	}
+	ramp.stepsLeft--;
+	double level = ramp.stepsLeft == 0 ? ramp.target : ramp.applied + ramp.step;
+	ramp.applied = level;
+	ons.applyMusicVolume(level, ramp.onChannel);
+	if (ramp.stepsLeft == 0) {
+		ramp.timer = 0;
+		return 0;
+	}
+	return interval;
+}
+
+void ONScripter::noteMusicVolumeApplied(double level, bool onChannel) {
+	std::lock_guard<std::mutex> guard(music_ramp.lock);
+	music_ramp.stepsLeft = 0;
+	music_ramp.applied   = level;
+	music_ramp.target    = level;
+	music_ramp.onChannel = onChannel;
+}
+
+void ONScripter::stopMusicVolumeRamp() {
+	SDL_TimerID timer = 0;
+	{
+		std::lock_guard<std::mutex> guard(music_ramp.lock);
+		timer                = music_ramp.timer;
+		music_ramp.timer     = 0;
+		music_ramp.stepsLeft = 0;
+		// Forget the level too: it belonged to a track that is no longer
+		// playing, and the next change must not fade from it.
+		music_ramp.applied = -1;
+	}
+	if (timer != 0)
+		SDL_RemoveTimer(timer);
+}
+
+void ONScripter::rampMusicVolume(double level, bool onChannel) {
+	std::lock_guard<std::mutex> guard(music_ramp.lock);
+
+	// A ramp already running retargets from where it has got to, so a second
+	// change part way through neither restarts from the old level nor jumps.
+	double from = music_ramp.applied;
+	bool smooth = from >= 0 && music_ramp.onChannel == onChannel &&
+	              std::fabs(level - from) >= MusicRampMinDelta;
+
+	music_ramp.onChannel = onChannel;
+	music_ramp.target    = level;
+
+	if (!smooth) {
+		music_ramp.stepsLeft = 0;
+		music_ramp.applied   = level;
+		applyMusicVolume(level, onChannel);
+		return;
+	}
+
+	music_ramp.step      = (level - from) / MusicRampSteps;
+	music_ramp.stepsLeft = MusicRampSteps;
+	if (music_ramp.timer == 0) {
+		music_ramp.timer = SDL_AddTimer(MusicRampStepMs, musicVolumeRampTick, nullptr);
+		if (music_ramp.timer == 0) {
+			// No timer, no smoothing; the click is better than a stuck volume.
+			music_ramp.stepsLeft = 0;
+			music_ramp.applied   = level;
+			applyMusicVolume(level, onChannel);
+		}
+	}
+}
+
 int ONScripter::setCurMusicVolume(double volume) {
 	if (!audio_open_flag)
 		return 0;
@@ -658,10 +766,10 @@ int ONScripter::setCurMusicVolume(double volume) {
 	if (bgmdownmode_flag && music_info && wave_sample[0] && Mix_Playing(0))
 		volume *= 0.5;
 	if (Mix_Playing(MIX_BGM_CHANNEL) == 1) // wave/ogg (unstreamed)
-		setVolume(MIX_BGM_CHANNEL, volume, volume_on_flag);
+		rampMusicVolume(volume, true);
 	else if (Mix_PlayingMusic() == 1) // mp3,ogg,midi,wave
 		//FIXME: Can anybody tell me why this does not update music_volume?
-		setMusicVolume(volume, volume_on_flag);
+		rampMusicVolume(volume, false);
 
 	return 0;
 }
@@ -730,6 +838,9 @@ void ONScripter::stopCurrentMusicForReplacement() {
 }
 
 void ONScripter::stopBGM(bool continue_flag) {
+	// The level the ramp remembers belongs to the track that is going away.
+	stopMusicVolumeRamp();
+
 	if (wave_sample[MIX_BGM_CHANNEL]) {
 		Mix_Pause(MIX_BGM_CHANNEL);
 		wave_sample[MIX_BGM_CHANNEL] = nullptr;

@@ -49,6 +49,7 @@
 #include <utility>
 #include <atomic>
 #include <array>
+#include <mutex>
 #ifdef USE_STD_REGEX
 #include <regex>
 #endif
@@ -1563,6 +1564,26 @@ private:
 	// Mion: for music status and fades
 	int playingMusic();
 	int setCurMusicVolume(double volume);
+	/**
+	 * Walks the BGM gain to a new level instead of jumping to it.
+	 *
+	 * Only for changes made while the music is already playing; see Sound.cpp
+	 * for why a jump is audible and when this declines to smooth one.
+	 */
+	struct MusicVolumeRamp {
+		std::mutex lock;
+		SDL_TimerID timer{0};
+		double applied{-1};     ///< level last written to the mixer, -1 if unknown
+		double target{0};
+		double step{0};
+		uint32_t stepsLeft{0};
+		bool onChannel{false};  ///< true for MIX_BGM_CHANNEL, false for the music stream
+	} music_ramp;
+	void applyMusicVolume(double level, bool onChannel);
+	void rampMusicVolume(double level, bool onChannel);
+	void noteMusicVolumeApplied(double level, bool onChannel);
+	void stopMusicVolumeRamp();
+	static uint32_t musicVolumeRampTick(void *data, SDL_TimerID id, uint32_t interval);
 	int setVolumeMute(bool do_mute);
 	void stopCurrentMusicForReplacement();
 
