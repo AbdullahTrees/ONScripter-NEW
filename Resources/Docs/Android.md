@@ -498,6 +498,17 @@ A two-finger touch commits to an axis once it passes the touch slop: vertical
 scrolls, horizontal is a swipe. Before that, a quick sideways swipe never
 counted as moving and fired a two-finger tap's right click.
 
+**The momentum belongs to the screen the drag was thrown on.** A vertical
+two-finger drag keeps gliding after the fingers leave, at 1/60 s steps with
+friction. Two things had to be right for that to work at all. The glide starts
+at the first finger's `ACTION_POINTER_UP`, so the `ACTION_UP` for the last
+finger arrives a few milliseconds later and must not stop it -- it did, which
+killed every fling; a new touch stops the glide instead. And a drag down in the
+novel is a wheel up, which opens the backlog, so the gesture's own leftover
+velocity would scroll the screen it just opened. `TouchInput` records the input
+context when the fingers go down and drops the fling, or stops a running one,
+as soon as the context differs.
+
 The swipes were three-finger in the SDL2 handler this layer replaced, which also
 had swipe down send Tab (the backlog, in generic ONScripter games) and swipe up
 mute. They moved to two fingers because of the systems below. The vertical ones

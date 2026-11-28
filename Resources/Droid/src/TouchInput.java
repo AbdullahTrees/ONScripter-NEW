@@ -184,6 +184,12 @@ final class TouchInput {
     private static boolean queryAvailable = true;
     /** Pixels per second still to be spent on the glide; positive is downward. */
     private float flingVelocity;
+    /**
+     * The input context when the fingers went down. A glide belongs to the
+     * screen it was thrown on: a drag down in the novel opens the backlog
+     * mid-gesture, and the momentum left over would otherwise scroll it.
+     */
+    private int gestureContext;
     private boolean multiMoved;
     /**
      * Set once two fingers travel past the slop: true commits the touch to a
@@ -233,6 +239,14 @@ final class TouchInput {
         public void run() {
             if (SDLActivity.mBrokenLibraries
                     || SDLActivity.mCurrentNativeState != SDLActivity.NativeState.RESUMED) {
+                flingVelocity = 0;
+                return;
+            }
+            if (inputContext() != gestureContext) {
+                // The screen changed under the glide -- scrolled off the end of
+                // the backlog and closed it, say. Wheel events mean something
+                // else there.
+                Diag.i(C, "gesture: fling stopped, screen changed");
                 flingVelocity = 0;
                 return;
             }
@@ -408,6 +422,7 @@ final class TouchInput {
         multiMoved = false;
         axisLocked = false;
         horizontal = false;
+        gestureContext = inputContext();
     }
 
     private void move(MotionEvent event, float x, float y) {
@@ -498,7 +513,10 @@ final class TouchInput {
 
     private void endSingle(float x, float y) {
         cancelLongPress();
-        stopFling();
+        // No stopFling here. A two-finger fling starts at the first finger's
+        // ACTION_POINTER_UP, so this ACTION_UP for the last finger arrives a few
+        // milliseconds into the glide; stopping it here killed every fling. A new
+        // touch still stops the glide, in beginSingle and beginMulti.
         stopPaging();
         if (state == State.ONE_PENDING) {
             Diag.i(C, "gesture: tap -> left click");
@@ -545,6 +563,13 @@ final class TouchInput {
 
         float v = sum / n;
         if (Math.abs(v) < FLING_MIN_VELOCITY) {
+            return;
+        }
+        if (inputContext() != gestureContext) {
+            // The drag itself changed the screen: a drag down in the novel is a
+            // wheel up, which opens the backlog. That drag is done; throwing its
+            // momentum at the backlog would scroll it on its own.
+            Diag.i(C, "gesture: two-finger fling dropped, screen changed during the drag");
             return;
         }
 
