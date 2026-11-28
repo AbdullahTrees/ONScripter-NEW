@@ -55,7 +55,10 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
     protected void onCreate(Bundle savedInstanceState) {
         Diag.i(C, "onCreate");
         super.onCreate(savedInstanceState);
-        touchInput = new TouchInput(ViewConfiguration.get(this), this);
+        // The density is for the gesture thresholds that are stated in dp;
+        // ViewConfiguration carries the scaled slop but not the scale itself.
+        touchInput = new TouchInput(ViewConfiguration.get(this),
+                getResources().getDisplayMetrics().density, this);
         configureScopedStorage();
 
         // Above the surface, in the layout SDL already overlays its text field

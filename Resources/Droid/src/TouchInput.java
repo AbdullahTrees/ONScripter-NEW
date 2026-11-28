@@ -81,6 +81,33 @@ final class TouchInput {
     private static final long LONG_PRESS_MS = 400;
 
     /**
+     * Held still for this long with two fingers is the backlog's jump-to-line.
+     *
+     * Longer than the one-finger press, because it has to outlast the window in
+     * which two fingers landing slightly apart in time still read as a
+     * two-finger tap, and because nothing should fire it by accident while the
+     * user is settling into a scroll.
+     *
+     * Two fingers, rather than the three the middle click normally takes,
+     * because OnePlus and OPPO claim every touch of three or more for their own
+     * gestures (see the class notes on ACTION_CANCEL). The three-finger tap is
+     * unchanged and stays the primary route on the systems that deliver it.
+     */
+    private static final long TWO_LONG_PRESS_MS = 800;
+
+    /**
+     * How far a one-finger press may wander and still count as a tap.
+     *
+     * The touch slop is a drag's threshold, not a tap's: at 8 dp it is about
+     * 1.3 mm, less than a thumb wobbles on a button it is pressing. Past it the
+     * gesture became a ONE_DRAG and the release clicked nothing at all, so a
+     * tap that slid 2 mm was silently discarded. A one-finger drag that scrolls
+     * nothing has no other meaning, so the release is still a click as long as
+     * it lands within one Android touch target (48 dp) of where it started.
+     */
+    private static final float TAP_DRIFT_DP = 48f;
+
+    /**
      * The backlog's scrollbar arrows, as fractions of the game canvas.
      *
      * The engine cannot hit-test these for us: it holds a pointer to the
@@ -104,10 +131,15 @@ final class TouchInput {
     private static final float ARROW_DOWN_Y_MIN = 0.670f;
     private static final float ARROW_DOWN_Y_MAX = 0.880f;
 
-    // Mirrors ONScripter::InputContext.
+    // Mirrors ONScripter::InputContext. All six bits, so the log line a gesture
+    // writes names the screen it fired on; keeping the mirror complete is also
+    // what stops the next gate being written against a bit that does not exist.
     private static final int CONTEXT_NOVEL = 1 << 0;
     private static final int CONTEXT_BACKLOG = 1 << 1;
     private static final int CONTEXT_PAGED = 1 << 2;
+    private static final int CONTEXT_MENU = 1 << 3;
+    private static final int CONTEXT_TEXT = 1 << 4;
+    private static final int CONTEXT_BUSY = 1 << 5;
 
     /** Held this long on an arrow before it starts repeating. */
     private static final long PAGE_REPEAT_DELAY_MS = 450;
@@ -170,6 +202,7 @@ final class TouchInput {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final int touchSlop;
     private final int swipeThreshold;
+    private final float tapDrift;
 
     private State state = State.IDLE;
     private int touchDeviceId;
@@ -192,6 +225,12 @@ final class TouchInput {
     private int gestureContext;
     private boolean multiMoved;
     /**
+     * Set once a one-finger drag has sent a wheel event, which only happens in
+     * the backlog. A drag that scrolled is a scroll, so its release is not also
+     * a click.
+     */
+    private boolean singleScrolled;
+    /**
      * Set once two fingers travel past the slop: true commits the touch to a
      * horizontal swipe, false to vertical scrolling. Until then it is neither.
      */
@@ -208,6 +247,27 @@ final class TouchInput {
         }
         Diag.i(C, "gesture: long press -> right click");
         click(FINGERS_RIGHT, startX, startY);
+        state = State.SPENT;
+    };
+
+    /**
+     * Two fingers held still: the backlog's jump-to-line, without three fingers.
+     *
+     * Elsewhere it is deliberately inert. It is the entry point reserved for the
+     * Android settings screen (see Android.md), which does not exist yet; the
+     * log line says so rather than leaving a held gesture looking broken.
+     */
+    private final Runnable twoLongPress = () -> {
+        if (state != State.TWO || multiMoved) {
+            return;
+        }
+        if ((gestureContext & CONTEXT_BACKLOG) != 0) {
+            Diag.i(C, "gesture: two-finger long press -> jump to line" + ctxSuffix(gestureContext));
+            click(FINGERS_MIDDLE, startX, startY);
+        } else {
+            Diag.i(C, "gesture: two-finger long press, nothing bound here yet"
+                    + ctxSuffix(gestureContext));
+        }
         state = State.SPENT;
     };
 
@@ -258,12 +318,13 @@ final class TouchInput {
         }
     };
 
-    TouchInput(ViewConfiguration config, SurfaceMapper mapper) {
+    TouchInput(ViewConfiguration config, float density, SurfaceMapper mapper) {
         this.mapper = mapper;
         this.touchSlop = config.getScaledTouchSlop();
         // Deliberately larger than the tap slop: several fingers drift more than
         // one, and a swipe should not fire while the user is still deciding.
         this.swipeThreshold = config.getScaledTouchSlop() * 6;
+        this.tapDrift = TAP_DRIFT_DP * density;
     }
 
     /**
@@ -279,13 +340,16 @@ final class TouchInput {
             return false;
         }
 
+        if (velocity == null) {
+            velocity = VelocityTracker.obtain();
+        }
         touchDeviceId = event.getDeviceId();
         float x = mapper.toSurfaceX(event.getRawX());
         float y = mapper.toSurfaceY(event.getRawY());
 
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                beginSingle(x, y, event.getEventTime());
+                beginSingle(event, x, y);
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
                 beginMulti(event);
@@ -297,14 +361,15 @@ final class TouchInput {
                 resolveMulti(event);
                 break;
             case MotionEvent.ACTION_UP:
-                endSingle(x, y);
+                endSingle(event, x, y);
                 break;
             case MotionEvent.ACTION_CANCEL:
                 // The system takes a touch away when one of its own gestures
                 // claims it -- OEM three-finger screenshots, for one. Say so, or
                 // the gesture just appears not to work.
                 if (state != State.IDLE && state != State.SPENT) {
-                    Diag.i(C, "gesture: " + state + " (" + fingers + " fingers) cancelled by the system");
+                    Diag.i(C, "gesture: " + state + " (" + fingers
+                            + " fingers) cancelled by the system" + ctxSuffix(gestureContext));
                 }
                 cancel();
                 break;
@@ -360,7 +425,7 @@ final class TouchInput {
 
     // --- gesture phases -----------------------------------------------------
 
-    private void beginSingle(float x, float y, long eventTime) {
+    private void beginSingle(MotionEvent event, float x, float y) {
         cancelLongPress();
         // Touching the screen stops a glide, the way it does everywhere else.
         stopFling();
@@ -368,10 +433,16 @@ final class TouchInput {
         startX = x;
         startY = y;
         hasPoint = true;
-        startTime = eventTime;
+        startTime = event.getEventTime();
         multiMoved = false;
+        singleScrolled = false;
+        lastScrollY = y;
+        fingers = 1;
+        gestureContext = inputContext();
+        velocity.clear();
+        velocity.addMovement(event);
 
-        if (inBacklog()) {
+        if ((gestureContext & CONTEXT_BACKLOG) != 0) {
             int arrow = arrowAt(x, y);
             if (arrow != 0) {
                 // One page now, then repeat while the finger stays down. Marking
@@ -385,7 +456,8 @@ final class TouchInput {
                 //
                 // A whole page, rather than the single line the script's own arrow
                 // buttons scroll -- those still work, and are still a line a tap.
-                Diag.i(C, "gesture: scrollbar arrow -> page " + (arrow > 0 ? "up" : "down"));
+                Diag.i(C, "gesture: scrollbar arrow -> page " + (arrow > 0 ? "up" : "down")
+                        + ctxSuffix(gestureContext));
                 pageDirection = arrow;
                 sendPage(arrow);
                 handler.postDelayed(pageRepeat, PAGE_REPEAT_DELAY_MS);
@@ -404,9 +476,6 @@ final class TouchInput {
         cancelLongPress();
         stopFling();
 
-        if (velocity == null) {
-            velocity = VelocityTracker.obtain();
-        }
         velocity.clear();
         velocity.addMovement(event);
 
@@ -420,12 +489,21 @@ final class TouchInput {
         startTime = event.getEventTime();
         lastScrollY = centre[1];
         multiMoved = false;
+        singleScrolled = false;
         axisLocked = false;
         horizontal = false;
         gestureContext = inputContext();
+
+        // Restart the clock on the second finger, so two fingers that land a
+        // few milliseconds apart do not shorten the hold they have to survive.
+        cancelTwoLongPress();
+        if (state == State.TWO) {
+            handler.postDelayed(twoLongPress, TWO_LONG_PRESS_MS);
+        }
     }
 
     private void move(MotionEvent event, float x, float y) {
+        velocity.addMovement(event);
         switch (state) {
             case ONE_PENDING:
                 if (Math.hypot(x - startX, y - startY) <= touchSlop) {
@@ -434,17 +512,21 @@ final class TouchInput {
                 cancelLongPress();
                 state = State.ONE_DRAG;
                 motion(x, y);
+                dragScroll(y);
                 break;
 
             case ONE_DRAG:
                 motion(x, y);
+                dragScroll(y);
                 break;
 
             case TWO: {
-                if (velocity != null) {
-                    velocity.addMovement(event);
-                }
                 float[] centre = centroid(event);
+                if (Math.abs(centre[0] - startX) > touchSlop
+                        || Math.abs(centre[1] - startY) > touchSlop) {
+                    // Moving at all ends the hold; it is a scroll or a swipe now.
+                    cancelTwoLongPress();
+                }
                 if (!axisLocked && (Math.abs(centre[0] - startX) > touchSlop
                         || Math.abs(centre[1] - startY) > touchSlop)) {
                     // Commit to one axis, so a sideways swipe neither scrolls
@@ -483,18 +565,20 @@ final class TouchInput {
 
     private void resolveMulti(MotionEvent event) {
         long held = event.getEventTime() - startTime;
+        cancelTwoLongPress();
 
         if (state == State.TWO && horizontal) {
             float[] centre = centroid(event);
             swipe(centre[0] - startX);
         } else if (state == State.TWO && !multiMoved && held < TAP_MS) {
-            Diag.i(C, "gesture: two-finger tap -> right click");
+            Diag.i(C, "gesture: two-finger tap -> right click" + ctxSuffix(gestureContext));
             click(FINGERS_RIGHT, startX, startY);
-        } else if (state == State.THREE && !multiMoved && held < TAP_MS && inBacklog()) {
+        } else if (state == State.THREE && !multiMoved && held < TAP_MS
+                && (gestureContext & CONTEXT_BACKLOG) != 0) {
             // The backlog wants a middle click, which jumps the story to the line
             // under the finger -- its own help text says as much. Elsewhere a
             // three-finger tap does nothing: skip has the two-finger swipe.
-            Diag.i(C, "gesture: three-finger tap -> jump to line");
+            Diag.i(C, "gesture: three-finger tap -> jump to line" + ctxSuffix(gestureContext));
             click(FINGERS_MIDDLE, startX, startY);
         } else if (state == State.TWO && multiMoved) {
             startFling(event);
@@ -511,15 +595,26 @@ final class TouchInput {
         }
     }
 
-    private void endSingle(float x, float y) {
+    private void endSingle(MotionEvent event, float x, float y) {
         cancelLongPress();
+        cancelTwoLongPress();
         // No stopFling here. A two-finger fling starts at the first finger's
         // ACTION_POINTER_UP, so this ACTION_UP for the last finger arrives a few
         // milliseconds into the glide; stopping it here killed every fling. A new
         // touch still stops the glide, in beginSingle and beginMulti.
         stopPaging();
         if (state == State.ONE_PENDING) {
-            Diag.i(C, "gesture: tap -> left click");
+            Diag.i(C, "gesture: tap -> left click" + ctxSuffix(gestureContext));
+            click(FINGERS_LEFT, x, y);
+        } else if (state == State.ONE_DRAG && singleScrolled) {
+            startFling(event);
+        } else if (state == State.ONE_DRAG
+                && Math.hypot(x - startX, y - startY) <= tapDrift) {
+            // A press that wandered past the drag slop but stayed inside one
+            // touch target, and scrolled nothing on the way. There is nothing
+            // else a still one-finger drag means here, and dropping it silently
+            // is what made firm taps look like they had not registered.
+            Diag.i(C, "gesture: tap (drifted) -> left click" + ctxSuffix(gestureContext));
             click(FINGERS_LEFT, x, y);
         }
         state = State.IDLE;
@@ -527,6 +622,7 @@ final class TouchInput {
 
     private void cancel() {
         cancelLongPress();
+        cancelTwoLongPress();
         stopFling();
         stopPaging();
         state = State.IDLE;
@@ -569,11 +665,13 @@ final class TouchInput {
             // The drag itself changed the screen: a drag down in the novel is a
             // wheel up, which opens the backlog. That drag is done; throwing its
             // momentum at the backlog would scroll it on its own.
-            Diag.i(C, "gesture: two-finger fling dropped, screen changed during the drag");
+            Diag.i(C, "gesture: fling dropped, screen changed during the drag"
+                    + ctxSuffix(gestureContext));
             return;
         }
 
-        Diag.i(C, "gesture: two-finger fling -> scroll at " + (int) v + " px/s");
+        Diag.i(C, "gesture: " + (state == State.ONE_DRAG ? "one" : "two") + "-finger fling"
+                + " -> scroll at " + (int) v + " px/s" + ctxSuffix(gestureContext));
         flingVelocity = v;
         handler.postDelayed(fling, FLING_FRAME_MS);
     }
@@ -581,6 +679,57 @@ final class TouchInput {
     private void stopFling() {
         handler.removeCallbacks(fling);
         flingVelocity = 0;
+    }
+
+    /**
+     * Scrolls the backlog with one finger.
+     *
+     * Only there. Everywhere else a one-finger drag means nothing, and its
+     * release is a click (see endSingle); in the backlog scrolling is plainly
+     * what a drag is for, and two fingers were the only way to do it.
+     *
+     * The direction and the scale are the two-finger path's, so a drag moves
+     * the same distance whichever way it is made.
+     */
+    private void dragScroll(float y) {
+        if ((gestureContext & CONTEXT_BACKLOG) == 0) {
+            return;
+        }
+        float dy = y - lastScrollY;
+        if (Math.abs(dy) < SCROLL_MIN_EMIT_PX) {
+            return;
+        }
+        wheel(dy / SCROLL_PX_PER_TICK);
+        lastScrollY = y;
+        singleScrolled = true;
+    }
+
+    private void cancelTwoLongPress() {
+        handler.removeCallbacks(twoLongPress);
+    }
+
+    /** Names the screen a gesture fired on, for the log. */
+    private static String ctxSuffix(int context) {
+        StringBuilder names = new StringBuilder();
+        if ((context & CONTEXT_NOVEL) != 0) {
+            names.append(" novel");
+        }
+        if ((context & CONTEXT_BACKLOG) != 0) {
+            names.append(" backlog");
+        }
+        if ((context & CONTEXT_PAGED) != 0) {
+            names.append(" paged");
+        }
+        if ((context & CONTEXT_MENU) != 0) {
+            names.append(" menu");
+        }
+        if ((context & CONTEXT_TEXT) != 0) {
+            names.append(" text");
+        }
+        if ((context & CONTEXT_BUSY) != 0) {
+            names.append(" busy");
+        }
+        return " [ctx" + (names.length() == 0 ? " none" : names) + "]";
     }
 
     private void stopPaging() {
@@ -617,16 +766,17 @@ final class TouchInput {
         }
     }
 
-    /** The backlog: getmclick, which wh.txt raises only in *log_button_loop. */
-    private boolean inBacklog() {
-        return (inputContext() & CONTEXT_BACKLOG) != 0;
-    }
-
-    /** The novel's own click-wait: gettab, raised only in *text_cwlp. */
-    private boolean inNovel() {
-        return (inputContext() & CONTEXT_NOVEL) != 0;
-    }
-
+    /**
+     * The bits, for reference, since every test below reads gestureContext
+     * rather than asking again mid-gesture:
+     *
+     *   CONTEXT_BACKLOG  getmclick, which wh.txt raises only in *log_button_loop
+     *   CONTEXT_NOVEL    the novel's own click-wait: gettab, only in *text_cwlp
+     *   CONTEXT_PAGED    getpageup, raised by screens that want paging
+     *   CONTEXT_MENU     WAIT_BUTTON_MODE: buttons are live
+     *   CONTEXT_TEXT     WAIT_TEXT_MODE: text is being shown or waited on
+     *   CONTEXT_BUSY     the engine is not idle
+     */
     private static native int nativeInputContext();
 
     /**
@@ -700,11 +850,19 @@ final class TouchInput {
                     + swipeThreshold + ")");
             return;
         }
+        // Skip and auto are things to do to a story being read. They used to
+        // fire on every screen -- a swipe in Config toggled auto mode behind the
+        // menu -- so they are now bound to the screen the fingers went down on.
+        if ((gestureContext & (CONTEXT_NOVEL | CONTEXT_TEXT)) == 0) {
+            Diag.i(C, "gesture: two-finger swipe ignored, not reading"
+                    + ctxSuffix(gestureContext));
+            return;
+        }
         if (dx > 0) {
-            Diag.i(C, "gesture: two-finger swipe right -> skip");
+            Diag.i(C, "gesture: two-finger swipe right -> skip" + ctxSuffix(gestureContext));
             key(KeyEvent.KEYCODE_S, true);
         } else {
-            Diag.i(C, "gesture: two-finger swipe left -> auto");
+            Diag.i(C, "gesture: two-finger swipe left -> auto" + ctxSuffix(gestureContext));
             key(KeyEvent.KEYCODE_A, false);
         }
     }
