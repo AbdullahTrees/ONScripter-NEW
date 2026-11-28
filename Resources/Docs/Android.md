@@ -114,11 +114,12 @@ export ANDROID_SDK_ROOT="$HOME/AppData/Local/Android/Sdk"   # Windows
 make -j$(nproc)
 ```
 
-The first run compiles 17 dependencies from source — see *Why the first build is
-slow*. Later runs reuse the `.pkgs` stamps and only recompile engine code.
+The first run compiles the 14 native dependencies from source — see *Why
+the first build is slow*. Later runs reuse the `.pkgs` stamps and only
+recompile engine code.
 
-**Path B — reuse a released binary.** Fast, and sufficient for all Java-side
-work.
+**Path B — reuse a released binary.** Fast, and sufficient for Java-side work
+that does not change the JNI contract or the pinned SDL version.
 
 Because everything is statically linked into `libmain.so` (see *Native
 architecture*), a binary from any release is self-contained and can be dropped
@@ -185,10 +186,11 @@ a Windows path. Large data sets transfer faster over MTP.
 
 ### Iteration loop
 
-**Gradle never compiles the engine.** There is no `externalNativeBuild` in the
-project and no C++ task of any kind, so pressing Run after editing engine
-sources would otherwise package the previous binary and silently omit the
-change. `checkEngineFreshness` guards against that: it compares the newest file
+**Gradle does not compile the engine by default.** There is no
+`externalNativeBuild`; the optional `buildEngine` task delegates to `make` as
+described below. Without that opt-in, pressing Run after editing engine
+sources would package the previous binary and silently omit the change.
+`checkEngineFreshness` guards against that: it compares the newest file
 under `Engine/`, `Support/` and `External/` against the staged library and fails
 the build if sources are newer.
 
@@ -267,8 +269,10 @@ make apk                   → Scripts/apkbuild.tool → Gradle → onscripter-n
 
 ### Why the first build is slow
 
-`make` builds **17 dependencies from source** before it touches engine code, once
-per ABI. The bottleneck is not compilation — that is parallel at `-j$(nproc)` —
+`make` builds **14 dependencies from source** before it touches engine code,
+once per ABI (SDL3, SDL3_image, SDL3_mixer, FFmpeg, freetype, harfbuzz,
+fribidi, libass, libpng, jpeg, libogg, libvorbis, zlib, bzip2 -- the names
+under `.pkgs`, where `onscrlib` is the meta-stamp, not a package). The bottleneck is not compilation — that is parallel at `-j$(nproc)` —
 but the autotools `configure` scripts, which are strictly serial and spawn one
 compiler process per feature probe (FFmpeg's runs on the order of a thousand).
 MSYS emulates `fork()`, making process creation 10–50x more expensive than on
@@ -283,7 +287,8 @@ reusing an incompatible static archive. Building only `arm64` roughly halves
 the initial cost; `x86_64` is emulator-only.
 
 No prebuilt dependency bundles are published — `onscrlib` is only a meta-package
-listing dependencies, and releases ship just the APK and a Windows zip. The
+listing dependencies. Release packages contain the linked engines and game
+script/loose-asset updates, not reusable dependency archives. The
 dependency build can still be skipped entirely for Java-side work by reusing the
 already-linked `libmain.so` from a release APK; see *Step 1 — obtain an engine
 binary*.
@@ -425,23 +430,32 @@ overrides are load-bearing; removing any of them breaks startup.
 | `getLibraries()` | `{"main"}` | No `libSDL3.so` exists |
 | `getMainFunction()` | `"main"` | Engine exports `main`, not `SDL_main` |
 | `getArguments()` | `{"--root", <game folder>, "--hwdecoder", "off"}` | Names the folder, and forces software video decode |
-| `onCreate()` | — | Claims Back, relaxes orientation on large screens, asks the panel for 60Hz |
+| `onCreate()` | — | Builds `TouchInput`, sets the scoped-storage environment, adds the performance view, relaxes orientation on large screens, asks the panel for 60Hz |
+| `onSystemBack()` | — | Turns Back into a right click, through SDL's AndroidX dispatcher and `dispatchKeyEvent` |
 
 `--root` is the user-selected folder when one is configured and the app-scoped
 directory otherwise, not always the scoped path. `--hwdecoder off` is not a
 preference: see the MediaCodec entry in the backlog for why hardware decode
 cannot currently survive being backgrounded.
 
+The game folder's `ons.cfg` is parsed after argv. A `key=value` entry keeps the
+whole value through the end of its line, including spaces within a path;
+leading and trailing spaces and tabs are trimmed. Write paths without added
+quotes, matching the engine's own config writer. Most options can override the
+launch defaults (for example, `audio-low-latency=0`), but an established `--root`
+cannot be redefined. Unknown configuration keys are ignored; unknown
+command-line options still produce a warning.
+
 ### The Java layer is not a launcher
 
 It is tempting to read `SDLActivity` as a thin shim that opens a native
 application. It is not. Android exposes no way for native code to obtain a
 window, input events or an audio device on its own, so the Java side owns all of
-it and bridges back over JNI. Current size:
+it and bridges back over JNI. The vendored sources are:
 
 | Vendored SDL3 | Lines | `native` methods |
 | --- | --- | --- |
-| `SDLActivity.java` | 2286 | 44 |
+| `SDLActivity.java` | 2296 | 44 |
 | `SDLControllerManager.java` | 1021 | 10 |
 | `HIDDeviceBLESteamController.java` | 912 | 0 |
 | `HIDDeviceManager.java` | 730 | 8 |
@@ -454,27 +468,37 @@ it and bridges back over JNI. Current size:
 | `SDLSensorManager.java` | 72 | 0 |
 | `HIDDevice.java` | 21 | 0 |
 
-That vendored half is ~6270 lines and 67 native entry points covering the
+That vendored half is ~6280 lines and 67 native entry points covering the
 rendering surface, touch/key/mouse/gamepad input, sensors, IME and soft
 keyboard, audio device lifecycle, USB and Bluetooth HID, clipboard, permissions,
 and translation of the activity lifecycle into SDL events. On an SDL upgrade,
 merge the matching upstream Java sources while preserving the project's
 activity, Back navigation, dialog teardown and Bluetooth permission handling.
 
+- `SDLActivity` extends `AppCompatActivity` and routes Back through
+  `OnBackPressedDispatcher` to the overridable `onSystemBack` hook. Its
+  message-box completion guard releases a native thread blocked on a dialog
+  when the activity is torn down.
+- `HIDDeviceManager` uses AndroidX receiver registration, keeps USB permission
+  replies in a private receiver, and checks Bluetooth permissions.
+- `HIDDeviceBLESteamController` handles Bluetooth permission loss during GATT
+  operations and disconnects the affected controller safely.
+
 | Project-owned | Lines | Role |
 | --- | --- | --- |
-| `TouchInput.java` | 742 | Fingers re-emitted as mouse events; gestures |
-| `ONSActivity.java` | 391 | The SDL contract, Back, orientation, refresh rate |
-| `CrashReport.java` | 243 | Report capture, and `ApplicationExitInfo` recovery |
-| `GameStorage.java` | 214 | Tree URI to path, permission state, save layout |
+| `TouchInput.java` | 790 | Fingers re-emitted as mouse events; gestures |
+| `ONSActivity.java` | 374 | The SDL contract, Back, orientation, refresh rate |
+| `PerfOverlayView.java` | 261 | Native performance samples, drawn above the SDL surface |
+| `CrashReport.java` | 261 | Report capture, and `ApplicationExitInfo` recovery |
 | `SetupActivity.java` | 217 | Launcher: permission, folder picker, handoff |
+| `GameStorage.java` | 214 | Tree URI to path, permission state, save layout |
 | `Diag.java` | 124 | Logging on `ONSJava`, plus the uncaught handler |
-| `RestartActivity.java` | 90 | Clean engine restart after a folder change |
 | `CrashActivity.java` | 93 | Shows the last report |
+| `RestartActivity.java` | 90 | Clean engine restart after a folder change |
 | `ONSApplication.java` | 19 | Installs the crash handler before any activity |
 
-Nine project-owned files, ~1820 lines, all of `Resources/Droid/src` that is
-safe to edit. Twenty-one Java sources in total.
+Ten project-owned files, ~2440 lines, are the normal edit surface in
+`Resources/Droid/src`. There are twenty-two Java sources in total.
 
 ### Touch input
 
@@ -584,11 +608,11 @@ The renderer is a genuine full port: the third-party SDL_gpu dependency was
 removed and replaced with SDL3's native `SDL_GPU` API plus precompiled
 SPIR-V/DXIL/MSL shaders under `Engine/Graphics/SDL3GPUShaders/`.
 
-Elsewhere, SDL2 assumptions survive in places and are worth suspecting first when
-Android startup misbehaves. Two known examples, both of which prevented launch:
-the engine declares a plain `main` with no `SDL_main.h` (SDL2 supplied the
-`SDL_main` alias via macro), and the storage code assumed `nativeSetenv` writes
-to libc's `environ` (see below).
+The Java/native startup contract still needs explicit integration: the engine
+declares a plain `main` with no `SDL_main.h`, while stock `SDLActivity` expects
+`SDL_main` and a separate SDL library. The overrides above reconcile those
+differences. `nativeSetenv` does write to libc's environment; it is not a
+remaining SDL3 port defect (see below).
 
 ### Why paths are passed as arguments, not environment variables
 
@@ -652,8 +676,9 @@ It is a separate activity because `SDLActivity` starts the native thread from
 its own lifecycle — the transition to RESUMED with a ready surface is the entry
 point to the C app — and `getArguments()` is read on that thread. There is no
 supported point inside that sequence at which to block for a permission dialog.
-Splitting the decision out also keeps the vendored `SDLActivity` a plain
-`android.app.Activity`; only `SetupActivity` depends on AppCompat.
+The separate setup activity keeps permission and folder selection outside
+SDL's native-thread lifecycle. Both `SetupActivity` and the locally adapted
+`SDLActivity` now extend `AppCompatActivity`.
 
 `GameStorage.resolveTreeUri` does the URI to path conversion. External-storage
 document ids are `<volume>:<relative path>`, with `primary` for built-in storage
@@ -790,7 +815,11 @@ Scripts/quickdroid.tool   multi-ABI build driver
 ### Tier 2 — shared files with Android-only regions
 
 Edit shared files only inside `#if defined(DROID)` guards unless a platform-
-neutral refactor is independently verified (62 sites across 19 files):
+neutral refactor is independently verified. There are 74 such conditionals
+across 20 files, counting every preprocessor conditional that names `DROID`,
+including the few that exclude Android. `Engine/Core/Event.cpp` holds 23 of
+them on its own, which is where step 2 of the hoist in
+[AndroidArchitecture.md](AndroidArchitecture.md) would pay off most.
 
 ```
 Engine/Media/HardwareDecoder.cpp     dispatch to Support/Droid/DroidMediaCodec
@@ -1122,14 +1151,17 @@ destination is rewritten as a Windows path.
 
 ### Test a Java-only change without a native rebuild
 
-The native build takes hours; changes confined to `Resources/Droid/src` do not
-need it. Reuse the existing `libmain.so` and swap only the dex: compile the Java
-sources with `javac --release 17` against the platform `android.jar`, dex them
-with `d8 --min-api 30` (match `minSdk` in `build.gradle`, or the dex is rejected
-on older devices), replace `classes.dex` inside a copy of the APK, then
-`zipalign -f -p 4` and re-sign with `apksigner`. On Windows those build-tools
-binaries need Windows-style paths — convert with `cygpath -w`. The re-signed APK
-will not match the release signature, so uninstall the old one first.
+Changes confined to `Resources/Droid/src` can reuse the existing `libmain.so`,
+provided its JNI contract and SDL version still match. Use `assembleDebug` and
+install the resulting APK as described above; leave `buildEngine` disabled.
+Use `-PallowStaleEngine` only when deliberately reusing a binary whose source
+timestamps trigger the freshness guard.
+
+Compiling against `android.jar` alone is no longer sufficient: the Java sources
+also depend on AndroidX and Material resources. Gradle resolves those
+dependencies, processes resources, dexes and signs the APK. Installing a debug
+APK over a release signed with a different key requires uninstalling the old
+one first.
 
 ### Test a link-flag change without relinking
 
@@ -1143,7 +1175,9 @@ b.add_library("libmediandk.so")
 b.write("libmain-patched.so")
 ```
 
-Repack the patched `.so` into the APK using the dex procedure above.
+Stage the patched `.so` as `DerivedData/Droid-aarch64/onscripter-new`, then
+package it through Gradle as above. This is a diagnostic artifact, so skip
+`buildEngine` and use `-PallowStaleEngine` if needed; a later `make` replaces it.
 
 ## Backlog
 
@@ -1939,9 +1973,11 @@ shipped binary rather than the source tree.
 
 ### Infrastructure
 
-- CI (`.github/workflows/build.yml`) covers Windows and Linux only. There is no
-  Android build or smoke test, so Android regressions are caught by hand — which
-  is how a whole-GPU-vendor failure reached a merged PR.
+- CI (`.github/workflows/build.yml`) builds and tests Windows UCRT64 and macOS
+  (Apple Silicon and Intel), packages macOS apps, and runs native sanitizer/fuzz
+  tests and source hygiene on Linux. There is no Android build or smoke test,
+  so Android regressions are caught by hand — which is how a whole-GPU-vendor
+  failure reached a merged PR.
 - Unit tests exist (`Tests/CMakeLists.txt`,
   `Resources/Droid/test/GameStorageTest.java`), but no deterministic game-data
   regression corpus does, which limits confidence in renderer and media changes.
