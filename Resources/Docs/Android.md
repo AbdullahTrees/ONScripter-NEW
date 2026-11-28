@@ -1141,6 +1141,77 @@ done — the git log is the record of what was done.
 
 ### Defects
 
+**With low latency off, Bluetooth audio drops out and plays in slow motion.**
+Measured on the Redmi Note 11 with AAC headphones (2026-11-28). With the
+launcher's default `--audio-low-latency 0`, music had a bump about every 100 ms
+and sounded slowed down, and it was milder on the speaker. AudioFlinger counted
+no underruns on the game's track, because the damage happens before AudioFlinger
+sees it. SDL's AAudio backend keeps 3 slots of 960 frames (20 ms), only 2 of them
+filled ahead (`SDL_aaudio.c`: `num_buffers = 3`, semaphore starting at 2). On the
+normal-latency path AAudio runs over a legacy `AudioTrack`
+(`AudioStreamLegacy`), whose server buffer AudioFlinger sizes to the sink. On
+A2DP that is 12298 frames (~256 ms), and it is drained in bursts of up to ~5500
+frames. A burst asks for more than SDL has ready, and `AAUDIO_dataCallback` pads
+the rest with silence. That silence is the bump, and since audio is delayed
+rather than dropped, the music drifts behind its own timeline, which is the slow
+motion.
+
+SDL's `Audio playback underflow` log line is compiled out (`#if 0` above
+`LOGI`). With it switched on in a local SDL build, 60 s of title music over
+Bluetooth, about 105 s of log including start-up:
+
+| `ons.cfg` | SDL underflows | Padded with silence | Track latency (AudioFlinger) |
+|---|---|---|---|
+| default (low latency off, 960-frame callbacks) | 2537, all through playback | ~2.4 M frames, about half of all output | 524 ms |
+| `audio-buffer=4096` | 4, at stream start only | 16k frames | 511 ms |
+| `audio-low-latency=1` | 12, at stream start only | 11.5k frames | 568 ms |
+
+Both settings fix it. A 4096-frame callback lets SDL stay ~170 ms ahead. With low
+latency requested, AudioFlinger denies the fast flag on A2DP (`createTrack_l():
+mismatch between requested flags (00000008) and output flags (00000004)`), and
+the fallback track is kept full and refilled steadily instead of in bursts.
+
+The ~0.5 s delay between an action and its sound over these headphones is not
+the engine's: the A2DP path alone is ~260–310 ms (`Threadloop write latency`),
+and Facebook's audio on the same headphones queued even more. Low latency
+cannot lower it on Bluetooth, since the fast track is refused there.
+
+**Low latency is back on by default.** The launcher no longer passes
+`--audio-low-latency 0`, so SDL's default applies. It fixed the dropouts on
+Bluetooth, and on the speaker it restores the fast track and about 100 ms less
+lead on Qualcomm devices (see *Audio uses low latency by default* under
+Performance).
+
+With the default, on the same Redmi and headphones (title music, SDL underflows
+logged as above):
+
+| Run | Output and track | Latency | SDL underflows |
+|---|---|---|---|
+| 6.5 min on the speaker | speaker, fast track | ~61 ms | 2, at stream open only |
+| 2 min speaker, then Bluetooth turned on mid-game | speaker fast → A2DP normal | 61 → ~567 ms | 5, all at the instant of the reroute (~100 ms once) |
+| 2.5 min on Bluetooth, then Bluetooth turned off | A2DP → speaker fast | ~567 → ~61 ms | 0 |
+
+Android reroutes the live AAudio stream itself when headphones connect or
+disconnect, and the default copes. The audio does not need reopening, and the
+Java layer does not need to watch `AudioDeviceCallback`. The only cost is one
+~100 ms gap at the moment of a reroute.
+
+The OnePlus Pad (MediaTek, Android 16) never had the bug. With the same AirPods
+and low latency off, 60 s over Bluetooth logged only 3 underflows, all at start-up.
+On the Pad the game's stream stays a fast track even on A2DP, where the Redmi's
+was refused one. The same speaker → Bluetooth → speaker run with the default
+logged 2 underflows (~40 ms) at stream open and at each reroute, and none during
+6.8 min of music. That also explains why the original Pad comparison heard no
+difference. Still open:
+
+- Measure the CPU and wake-up cost on the Redmi, with low latency on and off;
+  the Pad's figures were 9.2% of a core against 1.5–2.1%.
+- Try a second Bluetooth device or codec on a Qualcomm phone. Both runs used
+  the same AirPods (AAC).
+
+The alternative, a bigger SDL buffer by default on Android, fixes the dropouts
+without the CPU cost, but adds up to ~40–80 ms of lead on the speaker too.
+
 **Hardware video decode does not survive backgrounding.** Android hands out
 `MediaCodec` instances from a small global pool and reclaims them from apps in
 the background. The engine never releases the codec on pause, and it cannot
@@ -1504,14 +1575,15 @@ filtering is not the engine's, so this changes pixels. It breaks the invariant
 unless the result can be shown identical, and it almost certainly cannot.
 Recorded so nobody tries it without knowing.
 
-**Audio uses the normal-latency path by default on Android, saving ~7% of a
-core.** SDL 3.2's AAudio backend requests `LOW_LATENCY` unless the hint
+**Audio uses low latency by default; the normal-latency path would save ~7% of a
+core but drops out over Bluetooth.** SDL 3.2's AAudio backend requests `LOW_LATENCY` unless the hint
 `SDL_ANDROID_LOW_LATENCY_AUDIO` is `0` (`SDL_aaudio.c`), and the engine
 previously set no hint. It now reads `audio-low-latency` from the game config
 and sets the hint before `SDL_INIT_AUDIO`. When the entry is absent the hint is
-left at SDL's enabled default, so PC and Linux keep low latency; the Android
-launcher passes `--audio-low-latency 0` as its default, and an `ons.cfg` entry
-overrides it because command-line options are parsed first. The engine logs
+left at SDL's enabled default. The Android launcher used to pass
+`--audio-low-latency 0`; it no longer does (see the Bluetooth defect under
+Defects). An `ons.cfg` entry still sets it, and it would override a
+command-line value because command-line options are parsed first. The engine logs
 `Audio low-latency mode: on|off (<source>)` before `SDL_INIT_AUDIO`, so the
 effective mode is visible in `out.txt` and logcat. The option and its log line
 exist only in Android builds; other builds neither list nor accept
@@ -1558,11 +1630,12 @@ deep-buffer output (`AUDIO_OUTPUT_FLAG_DEEP_BUFFER`, 40 ms periods, ~147 ms
 hardware writes), which roughly doubles the lead. Which output a stream gets
 is the device's policy, not the engine's.
 
-**Kept, with a config switch.** The Android launcher passes `0`; hands-on
-comparison on the Pad found no perceptible difference, which matches the
-measurement there. Qualcomm devices like the Redmi pay about 120 ms of extra
-picture lead for the CPU saving; `audio-low-latency=1` in `ons.cfg` restores
-the fast track. The full fix is for the video clock to subtract the measured
+**Reverted to low latency, with a config switch.** The launcher passed `0` for a
+while: hands-on comparison on the Pad found no perceptible difference on the
+speaker, and Qualcomm devices like the Redmi paid about 120 ms of extra picture
+lead for the CPU saving. Then the normal-latency path turned out to drop out
+badly over Bluetooth (see Defects), so the launcher now leaves SDL's default on;
+`audio-low-latency=0` in `ons.cfg` still selects the normal path. The full fix is for the video clock to subtract the measured
 output latency, which the shim shows SDL can report with a small patch. That
 would remove the 120–140 ms lead on every device and leave the low-latency
 choice as a pure CPU and battery trade.

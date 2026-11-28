@@ -25,12 +25,11 @@ void ONScripter::droidConfigureSDL() {
 	// As a result it chooses portrait layout for us which is undesired.
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeRight,LandscapeLeft");
 
-	// SDL's AAudio backend requests LOW_LATENCY by default. A visual novel does
-	// not need real-time audio, and without AAudio's MMAP path the mode appears
-	// to buy latency at the cost of a much higher AudioTrack wake-up rate. The
-	// game config can turn it off with `audio-low-latency=0`; when the entry is
-	// absent, keep SDL's enabled default. The Android launcher passes 0 unless
-	// the game's ons.cfg overrides it.
+	// SDL's AAudio backend requests LOW_LATENCY by default, and that default is
+	// kept: with it off, Bluetooth drains the stream in bursts larger than SDL's
+	// 40 ms of ready audio and SDL pads the gap with silence. The game config can
+	// still turn it off with `audio-low-latency=0`, which saves AudioTrack
+	// wake-ups at the cost of those dropouts.
 	bool lowLatencyAudio         = true;
 	std::string lowLatencyDetail = "default";
 	if (auto lowLatency = ons_cfg_options.find("audio-low-latency"); lowLatency != ons_cfg_options.end()) {
