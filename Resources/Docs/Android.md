@@ -47,6 +47,7 @@ when, read the git log.
   - [Profiling and CPU accounting](#profiling-and-cpu-accounting)
 - [The on-screen performance counter](#the-on-screen-performance-counter)
   - [Always force-stop between launches](#always-force-stop-between-launches)
+  - [Testing touch from the shell](#testing-touch-from-the-shell)
   - [Test a Java-only change without a native rebuild](#test-a-java-only-change-without-a-native-rebuild)
   - [Test a link-flag change without relinking](#test-a-link-flag-change-without-relinking)
 - [Backlog](#backlog)
@@ -507,20 +508,47 @@ and re-emits fingers as mouse events, because the engine's Android dispatch
 turns SDL finger events into position-only updates -- there is no touch path to
 its buttons.
 
-| Gesture | Sends | Notes |
-| --- | --- | --- |
-| Tap | Left click at the point | Preceded by a move, or it lands on no button |
-| Two-finger tap | Right click | Menu |
-| Long press | Right click | 400 ms, held still |
-| Two-finger drag | Wheel, proportional | 100 px of finger per tick, with momentum |
-| Three-finger tap | Middle click (jump to line) | Backlog only; nothing elsewhere |
-| System Back (gesture, button or key) | Right click | `ONSActivity.onSystemBack` |
-| Scrollbar arrow (backlog) | Page up/down, repeating while held | Backlog only |
-| Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Horizontal only |
+| Gesture | Sends | Where | Notes |
+| --- | --- | --- | --- |
+| Tap | Left click at the point | Everywhere | Preceded by a move, or it lands on no button. May wander up to 48 dp |
+| Two-finger tap | Right click | Everywhere | Menu |
+| Long press | Right click | Everywhere | 400 ms, held still |
+| System Back (gesture, button or key) | Right click | Everywhere | `ONSActivity.onSystemBack` |
+| Two-finger drag | Wheel, proportional | Everywhere | 100 px of finger per tick, with momentum |
+| Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Novel, text | Horizontal only |
+| One-finger drag | Wheel, proportional | Backlog | With momentum; a drag that scrolls does not also click |
+| Three-finger tap | Middle click (jump to line) | Backlog | Nothing elsewhere |
+| Two-finger long press | Middle click (jump to line) | Backlog | 800 ms. Elsewhere reserved, see *An Android settings screen* |
+| Scrollbar arrow | Page up/down, repeating while held | Backlog | |
 
 A two-finger touch commits to an axis once it passes the touch slop: vertical
 scrolls, horizontal is a swipe. Before that, a quick sideways swipe never
 counted as moving and fired a two-finger tap's right click.
+
+**A tap may wander 48 dp.** The touch slop is a drag's threshold, not a tap's:
+at 8 dp it is about 1.3 mm, less than a thumb wobbles on a button it is
+pressing. Past it the press became a drag, and because a one-finger drag meant
+nothing outside the backlog, the release clicked nothing at all -- a firm tap
+that slid 2 mm was discarded in silence. Measured on the Redmi Note 11
+(2026-11-28), with `adb shell input swipe x y x+d y 150`: `d` of 10 and 18 px
+clicked, 22 px and above did not, which is the predicted 8 dp x 2.625. The
+release now still clicks as long as it lands within one Android touch target,
+48 dp, of where it started, and nothing scrolled on the way; 100 and 126 px
+click, 200 and 400 px do not.
+
+**A gesture is bound to the screen it started on.** `TouchInput` reads
+`nativeInputContext` once, when the fingers go down, and every later test in
+that gesture uses the value it recorded. That is what keeps a fling off the
+screen its own drag opened, and it is why the skip and auto swipes no longer
+fire in menus: they are actions on a story being read, and a swipe in Config
+used to toggle auto mode behind the menu. Measured contexts, same device and
+date: the novel reports `novel`, the backlog `backlog paged`, and the title
+screen, its episode menu, Config and the Picture Box all report nothing at all,
+so the `novel | text` gate leaves them alone.
+
+Every gesture's log line ends with the context it fired on, `[ctx novel]` or
+`[ctx backlog paged]`, which is the quickest way to tell a gesture that did not
+fire from one that fired on a screen that ignored it.
 
 **The momentum belongs to the screen the drag was thrown on.** A vertical
 two-finger drag keeps gliding after the fingers leave, at 1/60 s steps with
@@ -1148,6 +1176,46 @@ adb shell am start -n org.umineko_project.onscripter_ru/.ONSActivity
 
 `adb push` to `/sdcard/...` from MSYS needs `MSYS_NO_PATHCONV=1`, otherwise the
 destination is rewritten as a Windows path.
+
+### Testing touch from the shell
+
+One finger can be driven from `adb`; a second cannot, without root.
+
+**Use `input swipe` for a tap, never `input tap`.** `input tap` presses and
+releases in the same millisecond. `TouchInput.click` emits a mouse motion and
+then the finger events together, and the engine resolves a left click against
+`hoveringButton`, which only `mouseMoveEvent` updates -- so with no dwell at all
+the click is decided before the motion that was supposed to aim it has been
+processed, and the first `input tap` on a button only hovers it. A second tap
+then activates it, which looks exactly like a double-tap bug in the app and is
+not one: a real finger rests for 50-150 ms. `input swipe x y x y 120` is a tap
+with a believable dwell, and activates on the first press.
+
+```sh
+adb shell input swipe 2014 581 2014 581 150     # tap, 150 ms dwell
+adb shell input swipe 1200 300 1240 300 150     # tap that drifts 40 px
+adb shell input swipe 1200 300 1200 800 400     # one-finger drag down
+```
+
+Coordinates are the app's, in the rotated landscape surface, so on a 1080x2400
+phone they run 0-2399 across and 0-1079 down. The game canvas is letterboxed
+inside that: at 16:9 on this device it occupies x 240-2160, which is what
+`TouchInput.arrowAt` undoes before testing the scrollbar boxes.
+
+**Two fingers need root.** Protocol B multitouch can be written to the
+touchscreen's event node, but SELinux denies it to the shell domain even though
+`shell` is in group `input` and the node is `crw-rw---- root input`:
+
+```
+$ adb shell sendevent /dev/input/event4 3 47 0
+sendevent: /dev/input/event4: Permission denied
+```
+
+So two-finger taps, swipes, flings, long presses and the three-finger tap cannot
+be exercised from here on a retail device. Either test them by hand, or use an
+instrumentation test, where `UiDevice.performMultiPointerGesture` injects
+through `InputManager` rather than the kernel. Anything that can only be checked
+with two fingers has to be marked as unverified rather than assumed.
 
 ### Test a Java-only change without a native rebuild
 
@@ -1910,12 +1978,17 @@ the app goes to the background (see *Where saves go*); the position is not. The
 same background hook could write an automatic slot, but which slot, and whether
 it may overwrite one, is the game's decision rather than the engine's.
 
-**Jump-to-line has no touch route on OnePlus and OPPO.** The backlog jumps to a
-line on a middle click, which touch delivers as a three-finger tap, and those
-systems cancel every touch of three or more fingers (see *Touch input*). Adding
-the game to the system's Games app may stop that, through
-`three_finger_prevent_game_new`; untested. Otherwise it needs a different gesture
-in the backlog, such as a long press, which today is a right click there.
+**Jump-to-line has a second route, untested on the systems that need it.** The
+backlog jumps to a line on a middle click, which touch delivers as a
+three-finger tap, and OnePlus and OPPO cancel every touch of three or more
+fingers (see *Touch input*). The three-finger tap stays -- it is what the script
+asks for, and every system that delivers three fingers should keep it, this one
+included -- and a two-finger long press in the backlog now sends the same middle
+click. Two fingers survive the OEM capture. Neither route has been exercised on
+a OnePlus or OPPO device since, and the two-finger press has not been exercised
+anywhere: `adb` cannot inject a second finger (see *Testing touch from the
+shell*). Adding the game to the system's Games app may also stop the capture,
+through `three_finger_prevent_game_new`; still untested.
 
 ### Device compatibility
 
