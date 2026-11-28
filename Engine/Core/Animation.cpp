@@ -1743,10 +1743,13 @@ void ONScripter::drawBigImage(RenderTarget *target, AnimationInfo *info, int /*r
 			if (info->trans < 255)
 				GPU_SetRGBA(cellCache, info->trans, info->trans, info->trans, info->trans);
 
+			// Anchor the cell at the top left of the clipped area and let
+			// copyGPUImage derive the centre from cacheSource. targetClip is the
+			// dirty region intersected with bounding_rect, which calcAffineMatrix
+			// makes one pixel wider and taller than the sprite, so centring on it
+			// placed the cell half a pixel off whenever the two sizes disagreed.
 			gpu.copyGPUImage(cellCache, &cacheSource, &targetClip, target,
-			                 targetClip.x + targetClip.w / 2.0,
-			                 targetClip.y + targetClip.h / 2.0,
-			                 1, 1, 0, true);
+			                 targetClip.x, targetClip.y, 1, 1, 0, false);
 
 			if (info->trans < 255)
 				GPU_SetRGBA(cellCache, previousColor.r, previousColor.g, previousColor.b, previousColor.a);
