@@ -50,6 +50,9 @@ when, read the git log.
   - [Testing touch from the shell](#testing-touch-from-the-shell)
   - [Test a Java-only change without a native rebuild](#test-a-java-only-change-without-a-native-rebuild)
   - [Test a link-flag change without relinking](#test-a-link-flag-change-without-relinking)
+- [Updates and settings](#updates-and-settings)
+  - [Checking for updates](#checking-for-updates)
+  - [The Android settings screen](#the-android-settings-screen)
 - [Backlog](#backlog)
   - [Defects](#defects)
   - [Performance](#performance)
@@ -518,7 +521,8 @@ its buttons.
 | Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Novel, text | Horizontal only |
 | One-finger drag | Wheel, proportional | Backlog | With momentum; a drag that scrolls does not also click |
 | Three-finger tap | Middle click (jump to line) | Backlog | Nothing elsewhere |
-| Two-finger long press | Middle click (jump to line) | Backlog | 800 ms. Elsewhere reserved, see *An Android settings screen* |
+| Two-finger long press | Middle click (jump to line) | Backlog | 800 ms |
+| Two-finger long press | Opens the Android settings screen | Everywhere else | 800 ms; vibrates, see *The Android settings screen* |
 | Scrollbar arrow | Page up/down, repeating while held | Backlog | |
 
 A two-finger touch commits to an axis once it passes the touch slop: vertical
@@ -1247,6 +1251,106 @@ Stage the patched `.so` as `DerivedData/Droid-aarch64/onscripter-new`, then
 package it through Gradle as above. This is a diagnostic artifact, so skip
 `buildEngine` and use `-PallowStaleEngine` if needed; a later `make` replaces it.
 
+## Updates and settings
+
+Two Android-only features that have no counterpart on desktop: the app checks
+for its own updates, and it has a settings screen for the options that belong to
+the Java layer rather than to the game.
+
+### Checking for updates
+
+Android users install the APK by hand, so nothing tells them a release happened
+and they fall behind. `UpdateCheck` asks GitHub for the latest release at most
+once every seven days and, when there is a newer one, shows a dialog over the
+canvas with that release's notes and a button to its download page.
+
+Everything is in the Java layer; the engine is not involved and does not need to
+be. The check runs on its own thread from `ONSActivity.onCreate`, and the prompt
+is an ordinary dialog, which is a window of its own: the activity is never
+paused and the engine keeps its surface, so input goes to the dialog while it is
+up and straight back to the game on dismiss.
+
+- *Source.* `GET https://api.github.com/repos/<owner>/<repo>/releases/latest`,
+  where owner and repo come from the `UPDATE_REPO` `buildConfigField` rather than
+  a literal, so a fork's builds never offer upstream's APK -- it is signed with a
+  different key and could not install. The unauthenticated limit is 60 requests
+  an hour per IP, far above one a week. The request sends a `User-Agent` that
+  names the app and nothing about the device.
+- *Comparing.* `compareVersions` strips the tag's `v` and compares the dotted
+  parts as numbers. A string comparison gets the one case that matters wrong:
+  `1.10` sorts before `1.9`. A part that is not a number compares as zero, so a
+  tag like `1.11-rc1` is treated as 1.11 rather than failing the check. Four
+  unit tests in `Resources/Droid/test/UpdateCheckTest.java` cover it.
+- *When.* The last check time lives in `SharedPreferences`. The time is recorded
+  whatever the verdict, because a server that says "you are current" is a
+  completed check.
+- *Installing.* The button opens the release page and the system installer takes
+  over. That needs no permission beyond `INTERNET` and cannot fail halfway
+  through replacing the running app. An in-app installer would need
+  `REQUEST_INSTALL_PACKAGES`, the user's "install unknown apps" grant, and a
+  comparison of the app's own signing certificate against the release one --
+  Android rejects an update signed with a different key, and that failure would
+  land at the end of a download rather than the start.
+- *Failures.* Anything -- no network, DNS, TLS, malformed JSON -- logs one line
+  with the reason and waits for the next window. A check that cannot reach GitHub
+  is not an event the player needs told about.
+- *Permissions.* This is the only thing in the app that uses the network, and it
+  added `INTERNET`. The off switch is also the privacy switch, since every check
+  sends the device's IP to GitHub.
+- *Debug builds.* The automatic check is skipped when `BuildConfig.DEBUG` is set:
+  a development build carries a version name that need not compare sensibly
+  against a release tag, and the APK it would be offered could not install over
+  it anyway. "Check now" on the settings screen deliberately does not skip, which
+  is the only way to exercise the network path without a release build.
+
+Not done: each release also ships an assets ZIP. If an APK update ever requires
+new loose assets in the game folder, the prompt has to say so, or an APK-only
+update leaves a mismatched install.
+
+### The Android settings screen
+
+`SettingsActivity` holds the options that belong to the Java layer: the update
+switch, a "Check now" button, the last-checked time, the installed version, and
+a route back to the folder picker. The game's own options stay in its Config
+menu, which is the same on every platform.
+
+It opens as an activity over `ONSActivity`, so the engine sees the same pause it
+sees when the app is backgrounded, global-data save included. Options the engine
+reads only at start-up have to say they apply on the next launch, or restart
+through `RestartActivity`; like the storage paths, they would reach the engine as
+arguments (see *Why paths are passed as arguments, not environment variables*).
+
+Three ways in, none of which costs anything on screen -- the engine owns the
+whole canvas and modern Android has no menu key:
+
+- *Long-press the launcher icon.* A static "Settings" shortcut in
+  `res/xml/shortcuts.xml`, next to "Change game folder". The standard modern
+  replacement for the menu key. Only reachable while the game is not in front.
+- *System App info.* An `android.intent.action.APPLICATION_PREFERENCES` filter
+  puts a gear in Settings > Apps > this app. Costs nothing; few people look there.
+- *In game: a two-finger long press.* Two fingers held still for 800 ms, outside
+  the backlog. Two fingers survive the OEM gesture capture that cancels
+  three-finger touches on OnePlus and OPPO (see *Touch input*), and nothing else
+  uses a still two-finger hold. It vibrates briefly on recognition, because
+  nothing is drawn on the canvas to say it fired. The host does the haptic, not
+  `TouchInput`, which has no `Context`.
+
+Rejected: three or more fingers (OEMs take them), edge swipes (the system's back
+and navigation gestures; Back is already the right click), volume keys (they
+control volume), a persistent notification or Quick Settings tile (clutter for
+one rarely used screen), and an entry in the game's own menus (game data, and
+every build must look the same). A controller combination is still worth adding
+for gamepad and Android TV users, who are the most likely to want controller
+settings; it is not implemented.
+
+Both scrolling screens set `fitsSystemWindows` on their `ScrollView`. The theme
+draws edge to edge and `targetSdk` 36 enforces it, so without it the content runs
+under the status and navigation bars -- in landscape the three-button bar sits on
+the right, where it swallowed the update switch. The `ScrollView` has no padding
+of its own, so the insets land there and the inner layout keeps its margin;
+`clipToPadding` is off so content still scrolls under the bars.
+
+
 ## Backlog
 
 Outstanding work only. Anything finished is deleted from here rather than marked
@@ -1857,81 +1961,6 @@ the load work.
   and a workload where pass overhead matters.
 
 ### Features
-
-**Check for updates.** Android users install the APK by hand, so they fall behind
-the weekly releases. The app should look at the latest GitHub release at most
-once every 7 days, and offer the update when it is newer than the installed
-build. The check can be turned off. Everything lives in the Java layer; the
-engine is not involved.
-
-- *Source.* `GET https://api.github.com/repos/AbdullahTrees/ONScripter-NEW/releases/latest`
-  returns `tag_name` (`v1.10`), the release notes and the assets. The ones that
-  matter are `onscripter-new-android.apk` and `SHA256SUMS.txt`. The
-  unauthenticated limit is 60 requests an hour per IP, far above one check a
-  week. Make the owner/repo a `buildConfigField` rather than a literal, so a
-  fork's builds don't offer upstream's APK.
-- *Comparing.* Strip the `v` and compare the dotted parts as numbers against
-  `versionName`: `1.10` is newer than `1.9`, which a string compare gets
-  wrong. Ignore drafts and prereleases (`/latest` already does).
-- *When.* Store the last check time in `SharedPreferences`. Run the check off
-  the main thread from `SetupActivity`, so it never delays the engine's start,
-  and show the prompt the next time that screen or the settings screen is
-  showing, never over the running game. A network failure just waits for the
-  next window; it never prompts.
-- *Prompt.* Version, release notes, and **Update**, **Later** and **Skip this
-  version**. *Skip* stores the tag, so that release never asks again. The
-  settings screen (next item) holds the on/off switch and a "Check now" button.
-- *Installing.* There are two routes. The simple one opens the release page in
-  the browser: it needs no new permission, and the system installer does the
-  rest. The in-app one downloads the APK, checks it against `SHA256SUMS.txt` and
-  installs through a `PackageInstaller` session. That needs
-  `REQUEST_INSTALL_PACKAGES` and the user's "Install unknown apps" grant. Either
-  way Android only accepts an update signed with the same key, so debug and
-  self-signed builds would fail with "App not installed". Skip the check when
-  `BuildConfig.DEBUG` is set, or compare the app's own signing certificate with
-  the pinned release certificate before offering an in-app install.
-- *Permissions.* The app has no `INTERNET` permission today; the check adds it.
-  The off switch is also the privacy switch, since every check sends the
-  device's IP to GitHub.
-- *Open question.* Each release also ships `onscripter-new-android-assets.zip`.
-  If an APK update can require new loose assets in the game folder, the prompt
-  has to say so. Updating only the APK would otherwise leave a mismatched install.
-
-**An Android settings screen, and a way to reach it.** A screen for Android-only
-options: the update check above, controller settings, and anything else that
-belongs to the Java layer rather than the game. It needs an entry point that
-takes no space on screen, because the engine owns the whole canvas. Modern
-Android also has no menu key (the three-dot button on the old navigation bar).
-The routes that cost nothing on screen:
-
-- *Long-press the launcher icon.* A second static shortcut, "Settings", next to
-  the existing "Change game folder" one in `res/xml/shortcuts.xml`. This is the
-  standard modern replacement for the menu key. It only works while the game is
-  not in front.
-- *System App info.* Give the settings activity an intent filter for
-  `android.intent.action.APPLICATION_PREFERENCES`. Settings → Apps → this app
-  then shows a gear that opens it. This costs nothing, but few users look there.
-- *In game: a two-finger long press.* Two fingers held still for about 800 ms.
-  Nothing uses that today: `TouchInput` treats two fingers lifted within
-  `TAP_MS` (300 ms) as a right click, and a still two-finger hold beyond that
-  does nothing. Two fingers also survive the OEM gesture capture that cancels
-  three-finger touches on OnePlus and OPPO (see *Touch input*). Give a short
-  vibration on recognition, so the user knows it fired without a canvas overlay.
-- *Controllers.* A button combination (for example, Select held with Start), so
-  gamepad and Android TV (`isAndroidTV`) users can reach the controller settings
-  they are most likely to need.
-
-Rejected: three or more fingers (OEMs take them), edge swipes (the system's
-back and navigation gestures; Back is already the right click), volume keys
-(they control volume), a persistent notification or Quick Settings tile (clutter
-for one rarely used screen), and an entry in the game's own menus (game data,
-and every build must look the same).
-
-The screen opens as an activity over `ONSActivity`, so the engine sees the same
-pause as backgrounding, including the global-data save. Options the engine reads
-only at start-up have to say they apply on the next launch, or restart through
-`RestartActivity`. Like the storage paths, they reach the engine as arguments
-(see *Why paths are passed as arguments, not environment variables*).
 
 **The desktop performance counter forces a full scene flush every frame it is
 visible.** Android no longer does, because there the panel is a view (see

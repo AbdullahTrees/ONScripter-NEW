@@ -263,9 +263,9 @@ final class TouchInput {
     /**
      * Two fingers held still: the backlog's jump-to-line, without three fingers.
      *
-     * Elsewhere it is deliberately inert. It is the entry point reserved for the
-     * Android settings screen (see Android.md), which does not exist yet; the
-     * log line says so rather than leaving a held gesture looking broken.
+     * Everywhere else it opens the Android settings screen. Two fingers are the
+     * one gesture free to carry it: OEMs take three, and the system takes the
+     * edges (see Android.md).
      */
     private final Runnable twoLongPress = () -> {
         if (state != State.TWO || multiMoved) {
