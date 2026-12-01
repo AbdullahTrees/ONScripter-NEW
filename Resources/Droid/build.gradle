@@ -38,8 +38,14 @@ android {
         applicationId = 'org.umineko_project.onscripter_ru'
         minSdk = 30
         targetSdk = 36
-        versionCode = 12
-        versionName = '1.10'
+        versionCode = 13
+        versionName = '1.11'
+
+        // The update check asks this repository for its latest release. It is a
+        // build field rather than a literal so a fork's builds never offer
+        // upstream's APK, which would be signed with a different key and fail
+        // to install.
+        buildConfigField 'String', 'UPDATE_REPO', '"AbdullahTrees/ONScripter-NEW"'
     }
 
     sourceSets {
@@ -52,6 +58,11 @@ android {
         test {
             java.srcDirs = ['test']
         }
+    }
+
+    buildFeatures {
+        // buildConfigField above needs this from AGP 8 on.
+        buildConfig = true
     }
 
     compileOptions {

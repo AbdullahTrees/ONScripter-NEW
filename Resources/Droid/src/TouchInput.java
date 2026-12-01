@@ -187,7 +187,10 @@ final class TouchInput {
         SPENT,
     }
 
-    /** Supplies the SDL surface geometry, since events arrive in screen space. */
+    /**
+     * What the recogniser needs from its host: the SDL surface geometry, since
+     * events arrive in screen space, and the one action that is not a click.
+     */
     interface SurfaceMapper {
         float toSurfaceX(float rawX);
 
@@ -196,6 +199,13 @@ final class TouchInput {
         int surfaceWidth();
 
         int surfaceHeight();
+
+        /**
+         * Open the Android settings screen, and confirm the gesture by feel:
+         * nothing is drawn on the canvas to say it fired. The host does this
+         * because it owns the system services; this class has no Context.
+         */
+        void openSettings();
     }
 
     private final SurfaceMapper mapper;
@@ -265,8 +275,9 @@ final class TouchInput {
             Diag.i(C, "gesture: two-finger long press -> jump to line" + ctxSuffix(gestureContext));
             click(FINGERS_MIDDLE, startX, startY);
         } else {
-            Diag.i(C, "gesture: two-finger long press, nothing bound here yet"
+            Diag.i(C, "gesture: two-finger long press -> Android settings"
                     + ctxSuffix(gestureContext));
+            openSettings();
         }
         state = State.SPENT;
     };
@@ -877,6 +888,17 @@ final class TouchInput {
      * right-click for a finger-up, and its grouping counts the events that
      * arrive inside one 80 ms window.
      */
+    /**
+     * Hand the gesture to the host.
+     *
+     * Through a method rather than straight from the runnable: {@code mapper} is
+     * a blank final assigned in the constructor, and javac will not let a field
+     * initialiser read it even from a lambda that cannot run until long after.
+     */
+    private void openSettings() {
+        mapper.openSettings();
+    }
+
     private void click(int fingers, float x, float y) {
         motion(x, y);
         for (int i = 0; i < fingers; i++) {

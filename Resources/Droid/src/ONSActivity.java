@@ -1,7 +1,11 @@
 package org.umineko_project.onscripter_ru;
 
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.Display;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -30,6 +34,36 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
     /** Screen position of the SDL surface, refreshed lazily. */
     private final int[] surfaceOrigin = new int[2];
     private SurfaceView surfaceView;
+
+    /**
+     * Open the Android settings screen from the in-game gesture.
+     *
+     * It is an ordinary activity over this one, so the engine sees the same
+     * pause it sees when the app is backgrounded, global-data save included.
+     */
+    @Override
+    public void openSettings() {
+        Diag.i(C, "opening settings from gesture");
+        buzz();
+        try {
+            startActivity(new Intent(this, SettingsActivity.class));
+        } catch (RuntimeException e) {
+            Diag.e(C, "could not open settings", e);
+        }
+    }
+
+    /** A short tick, so a held gesture is acknowledged before anything appears. */
+    private void buzz() {
+        VibratorManager manager = getSystemService(VibratorManager.class);
+        if (manager == null) {
+            return;
+        }
+        Vibrator vibrator = manager.getDefaultVibrator();
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return;
+        }
+        vibrator.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE));
+    }
 
     @Override
     protected String[] getLibraries() {
@@ -80,6 +114,17 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
         }
 
         preferSixtyHertz();
+
+        // Android users install the APK by hand, so nothing tells them a release
+        // happened. The check runs on its own thread and only raises a dialog --
+        // a window of its own, so the activity is not paused and the engine keeps
+        // its surface. At most one network request a week, and none at all when
+        // the switch in settings is off.
+        UpdateCheck.maybeCheck(this, release -> {
+            if (release != null) {
+                UpdateCheck.showPrompt(this, release);
+            }
+        });
     }
 
     /**

@@ -50,4 +50,25 @@
 
     <string name="restarting_engine">Restarting the engine…</string>
 
+    <string name="settings_title">ONScripter-NEW settings</string>
+    <string name="settings_version">Version %1$s (build %2$d)</string>
+    <string name="settings_updates">Updates</string>
+    <string name="settings_game_data">Game data</string>
+    <string name="shortcut_settings">ONScripter-NEW settings</string>
+    <string name="shortcut_settings_short">Settings</string>
+
+    <string name="update_enabled">Check for updates</string>
+    <string name="update_explanation">Looks at the latest GitHub release once a week.        Checking tells GitHub this device’s IP address, so turning this off also stops        that.</string>
+    <string name="update_check_now">Check now</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_none">No newer release found.</string>
+    <string name="update_disabled">Update checks are off.</string>
+    <string name="update_never_checked">Not checked yet.</string>
+    <string name="update_last_checked">Last checked %1$s.</string>
+
+    <string name="update_title">ONScripter-NEW %1$s is available</string>
+    <string name="update_body_fallback">A newer release is available on GitHub.</string>
+    <string name="update_now">Update now</string>
+    <string name="update_later">Later</string>
+
 </resources>
