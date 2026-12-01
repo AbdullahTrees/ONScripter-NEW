@@ -12,7 +12,7 @@ This repository contains the engine only. It does **not** include Umineko game
 data, artwork, audio, or other copyrighted assets. You need an existing legal
 Umineko Project installation.
 
-[**Download the latest release**](https://github.com/timftw21/onscripter-new/releases/latest)
+[**Download the latest release**](https://github.com/AbdullahTrees/ONScripter-NEW/releases/latest)
 
 ## Contents
 

@@ -29,7 +29,7 @@
     <string name="shortcut_change_folder_short">Change folder</string>
 
     <string name="crash_title">Whoops!</string>
-    <string name="crash_body">ONScripter-NEW ran into an unexpected error. If you want to help us, please share these logs with us on <a href="https://github.com/timftw21/onscripter-new/issues">GitHub</a></string>
+    <string name="crash_body">ONScripter-NEW ran into an unexpected error. If you want to help us, please share these logs with us on <a href="https://github.com/AbdullahTrees/ONScripter-NEW/issues">GitHub</a></string>
     <string name="crash_share">Share crash logs</string>
     <string name="crash_share_subject">ONScripter-NEW crash report</string>
     <string name="crash_copy">Copy to clipboard</string>

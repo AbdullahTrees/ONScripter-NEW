@@ -1289,7 +1289,7 @@ void ONScripter::updateDiscordPresence() {
 		return;
 
 	DiscordPresence::Activity activity;
-	activity.largeImage = "https://raw.githubusercontent.com/timftw21/onscripter-new/master/Resources/Bundle/Images.xcassets/AppIcon-mac.appiconset/512x512.png";
+	activity.largeImage = "https://raw.githubusercontent.com/AbdullahTrees/ONScripter-NEW/master/Resources/Bundle/Images.xcassets/AppIcon-mac.appiconset/512x512.png";
 	activity.largeText  = "Umineko Project";
 
 	// The subtitle between the tildes, in whatever language the script set the
