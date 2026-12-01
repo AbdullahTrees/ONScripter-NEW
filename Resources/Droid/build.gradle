@@ -8,6 +8,27 @@ def envOrProperty = { String name ->
         .getOrElse('')
 }
 
+// ---------------------------------------------------------------------------
+// Signing identity.
+//
+// Both build types use the persistent release key. Android refuses to install
+// an APK over one signed by a different key, so a debug build signed with the
+// throwaway AGP debug key cannot replace a release build on a test device
+// without an uninstall -- and uninstalling clears the configured game folder
+// and the all-files grant, which then have to be set up again by hand. Using
+// one identity everywhere keeps debug and release builds interchangeable.
+//
+// Resolved to a plain value here rather than inside signingConfigs: file('')
+// throws "Cannot convert '' to File" at configuration time, which previously
+// broke even debug builds on machines without the key.
+// ---------------------------------------------------------------------------
+def keystorePath = envOrProperty('ONS_ANDROID_KEYSTORE')
+if (!keystorePath.isEmpty() && !file(keystorePath).isFile()) {
+    throw new GradleException(
+        "ONS_ANDROID_KEYSTORE is set but no keystore exists at: ${keystorePath}")
+}
+def releaseSigningAvailable = !keystorePath.isEmpty()
+
 android {
     namespace = 'org.umineko_project.onscripter_ru'
     compileSdk = 36
@@ -40,10 +61,12 @@ android {
 
     signingConfigs {
         release {
-            storeFile = file(envOrProperty('ONS_ANDROID_KEYSTORE'))
-            storePassword = envOrProperty('ONS_ANDROID_KEYSTORE_PASSWORD')
-            keyAlias = envOrProperty('ONS_ANDROID_KEY_ALIAS')
-            keyPassword = envOrProperty('ONS_ANDROID_KEY_PASSWORD')
+            if (releaseSigningAvailable) {
+                storeFile = file(keystorePath)
+                storePassword = envOrProperty('ONS_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias = envOrProperty('ONS_ANDROID_KEY_ALIAS')
+                keyPassword = envOrProperty('ONS_ANDROID_KEY_PASSWORD')
+            }
         }
     }
 
@@ -51,6 +74,10 @@ android {
         debug {
             debuggable = true
             jniDebuggable = true
+            // Without the release identity, fall back to the AGP debug key so
+            // the project still builds for contributors who do not have it.
+            signingConfig = releaseSigningAvailable ? signingConfigs.release
+                                                    : signingConfigs.debug
         }
         release {
             debuggable = false
