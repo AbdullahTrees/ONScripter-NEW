@@ -16,9 +16,9 @@
       start of one.
     -->
     <string name="setup_explanation">Welcome to ONScripter-NEW! Before the chessboard is set, we must tend to some technical details.
-    \n\nONScripter is a legacy, cross-platform engine that reads game files directly from storage. Modern Android devices require <b>All Files Access</b> for it to function.
+    \n\nONScripter is a legacy, cross-platform engine that reads game files directly from storage. Modern Android devices now require <b>All Files Access</b> for it to function.
     \n\n<b>Instructions:</b>
-    \n\n1. Create a dedicated folder and place the Umineko Project game files inside. You\'ll need at least 13GB of free space. You can download the required files from <a href="https://www.umineko-project.org/en/downloads/">https://www.umineko-project.org/en/downloads/</a>
+    \n\n1. Create a dedicated folder and place the Umineko Project game files inside. You\'ll need at least 13GB of free space. You can download the required files from <a href="https://www.umineko-project.org/en/downloads/">https://www.umineko-project.org/en/downloads/</a>. We also support custom scripts/assets, if that\'s more your thing!
     \n\n2. Tap <b>Choose game folder</b> and select the folder you created. (Note: Android may not allow selecting certain folders like Downloads or the top level of internal storage.)</string>
 
     <string name="grant_access">Grant all-files access</string>
@@ -58,7 +58,7 @@
     <string name="shortcut_settings_short">Settings</string>
 
     <string name="update_enabled">Check for updates</string>
-    <string name="update_explanation">Looks at the latest GitHub release once a week.        Checking tells GitHub this device’s IP address, so turning this off also stops        that.</string>
+    <string name="update_explanation">Looks at the latest GitHub release once a week. </string>
     <string name="update_check_now">Check now</string>
     <string name="update_checking">Checking…</string>
     <string name="update_none">No newer release found.</string>
