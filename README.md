@@ -18,7 +18,6 @@ Umineko Project installation.
 
 ## Contents
 
-- [Building from source](#building-from-source)
 - [Why use onscripter-new?](#why-use-onscripter-new)
 - [How is it different from ONScripter-RU?](#how-is-it-different-from-onscripter-ru)
 - [Installation](#installation)
@@ -28,6 +27,7 @@ Umineko Project installation.
   - [Verifying downloads](#verifying-downloads)
 - [Android controls](#android-controls)
 - [Saves and compatibility](#saves-and-compatibility)
+- [Building from source](#building-from-source)
 - [Credits](#credits)
 
 ## Why use ONScripter-NEW?
