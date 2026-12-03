@@ -12,7 +12,7 @@ This repository contains the engine only. It does **not** include Umineko game
 data, artwork, audio, or other copyrighted assets. You need an existing legal
 Umineko Project installation.
 
-[**Download the latest release**](https://github.com/timftw21/onscripter-new/releases/latest)
+[**Download the latest release**](https://github.com/AbdullahTrees/ONScripter-NEW/releases/latest)
 
 ## Contents
 
@@ -24,6 +24,7 @@ Umineko Project installation.
   - [macOS](#macos)
   - [Android](#android)
   - [Verifying downloads](#verifying-downloads)
+- [Android controls](#android-controls)
 - [Saves and compatibility](#saves-and-compatibility)
 - [Credits](#credits)
 
@@ -71,8 +72,9 @@ policy.
   playback and color conversion where supported.
 - More predictable RAM use during long sessions and video playback.
 - Current Windows, macOS, and Android builds with fewer legacy runtime dependencies.
-- Umineko Project-specific fixes and polish for Config, the pause menu, Message
-  Browser, file verification, controls, and other in-game screens.
+- Engine-side additions to the game's own Config menu, including the renderer
+  and display options. These are supplied by the engine, so they appear with
+  an unmodified Umineko Project installation.
 - Optional Discord Rich Presence on desktop.
 
 The goal is simple: preserve the Umineko Project experience while making the
@@ -106,7 +108,7 @@ Requirements: 64-bit Windows 10 or newer.
 1. Download `onscripter-new-windows-x86_64.zip` from the latest release.
 2. Back up your game folder and saves.
 3. Extract the archive into your Umineko Project folder, allowing it to replace
-   the included engine, language scripts, and maintained loose assets.
+   the included engine, scripts and loose assets.
 4. Run `onscripter-new.exe`.
 
 The Windows build is self-contained; no separate SDL or Vulkan runtime files
@@ -139,15 +141,51 @@ Requirements: Android 11 or newer.
 4. Launch **ONScripter-NEW**, grant the requested file access, and select your
    game folder during first-time setup.
 
-The APK contains the engine, not the game. Extract
-`onscripter-new-android-assets.zip` from the same release into your game folder,
-replacing the included files. This ZIP supplies the same English, Witch Hunt,
-and Russian scripts and all loose assets included in the Windows package.
+The APK contains the engine, not the game. The same release also carries
+`onscripter-new-android-assets.zip`, which holds the English, Witch Hunt and
+Russian scripts and the loose assets that the Windows package already includes;
+extract it into your game folder if you want those.
+
+The app has a settings screen of its own, separate from the game's Config menu.
+It holds an update check, which looks at the latest GitHub release once a week
+and offers the download page when there is a newer one, and a switch to turn
+that off. Reach it by long-pressing the app icon on your home screen, from
+**Settings > Apps > ONScripter-NEW**, or by holding two fingers on the screen
+during the game.
 
 ### Verifying downloads
 
 Every release includes `SHA256SUMS.txt`. You can use it to confirm that the
 Windows, macOS, and Android downloads arrived unchanged.
+
+## Android controls
+
+There is no on-screen pad: the engine draws the whole screen, so everything is
+a gesture. Where an action has more than one, any of them will do.
+
+| Action | Gesture |
+| --- | --- |
+| Advance the text | Tap |
+| Open the menu | Press and hold<br>Two-finger tap<br>System Back (gesture, button or key) |
+| Skip | Two-finger swipe right |
+| Auto mode | Two-finger swipe left |
+| Open the backlog | Two-finger drag down |
+| Scroll the backlog | One finger, or two, dragged up or down<br>Tap the scrollbar arrows, or hold one to keep paging |
+| Jump back to a line | Three-finger tap on it<br>Two fingers pressed and held on it |
+| Open the app's settings | Two fingers pressed and held, outside the backlog<br>Long-press the app icon on your home screen<br>**Settings > Apps > ONScripter-NEW** |
+
+Skip and auto only work while the story is on screen, so a two-finger swipe in
+a menu does nothing rather than turning auto mode on behind it.
+
+Scrolling has momentum: a flick keeps gliding and a touch stops it.
+
+**If three-finger gestures do nothing**, your phone is taking them before the
+game sees them. OnePlus and OPPO cancel every touch of three or more fingers
+for their screenshot gesture, and it cannot be turned off for one app. Hold two
+fingers in the backlog instead; it does the same jump.
+
+A tap still counts if your finger slides a little, up to the width of a normal
+button, so a firm press on a small target is not lost.
 
 ## Saves and compatibility
 

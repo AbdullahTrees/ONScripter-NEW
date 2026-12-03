@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  The theme draws edge to edge, so without this the content runs under the
+  status and navigation bars. In landscape the three-button bar sits on
+  the right and swallowed the switch. fitsSystemWindows gives the insets to
+  the ScrollView, which has no padding of its own, so the inner layout keeps
+  its margin; clipToPadding lets content still scroll under the bars.
+-->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
+    android:clipToPadding="false"
     android:fillViewport="true">
 
     <LinearLayout

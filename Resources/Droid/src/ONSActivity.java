@@ -1,8 +1,13 @@
 package org.umineko_project.onscripter_ru;
 
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
@@ -11,6 +16,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 import java.io.File;
 import java.util.Arrays;
@@ -28,6 +34,36 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
     /** Screen position of the SDL surface, refreshed lazily. */
     private final int[] surfaceOrigin = new int[2];
     private SurfaceView surfaceView;
+
+    /**
+     * Open the Android settings screen from the in-game gesture.
+     *
+     * It is an ordinary activity over this one, so the engine sees the same
+     * pause it sees when the app is backgrounded, global-data save included.
+     */
+    @Override
+    public void openSettings() {
+        Diag.i(C, "opening settings from gesture");
+        buzz();
+        try {
+            startActivity(new Intent(this, SettingsActivity.class));
+        } catch (RuntimeException e) {
+            Diag.e(C, "could not open settings", e);
+        }
+    }
+
+    /** A short tick, so a held gesture is acknowledged before anything appears. */
+    private void buzz() {
+        VibratorManager manager = getSystemService(VibratorManager.class);
+        if (manager == null) {
+            return;
+        }
+        Vibrator vibrator = manager.getDefaultVibrator();
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return;
+        }
+        vibrator.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE));
+    }
 
     @Override
     protected String[] getLibraries() {
@@ -53,7 +89,10 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
     protected void onCreate(Bundle savedInstanceState) {
         Diag.i(C, "onCreate");
         super.onCreate(savedInstanceState);
-        touchInput = new TouchInput(ViewConfiguration.get(this), this);
+        // The density is for the gesture thresholds that are stated in dp;
+        // ViewConfiguration carries the scaled slop but not the scale itself.
+        touchInput = new TouchInput(ViewConfiguration.get(this),
+                getResources().getDisplayMetrics().density, this);
         configureScopedStorage();
 
         // Above the surface, in the layout SDL already overlays its text field
@@ -75,6 +114,17 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
         }
 
         preferSixtyHertz();
+
+        // Android users install the APK by hand, so nothing tells them a release
+        // happened. The check runs on its own thread and only raises a dialog --
+        // a window of its own, so the activity is not paused and the engine keeps
+        // its surface. At most one network request a week, and none at all when
+        // the switch in settings is off.
+        UpdateCheck.maybeCheck(this, release -> {
+            if (release != null) {
+                UpdateCheck.showPrompt(this, release);
+            }
+        });
     }
 
     /**
@@ -157,6 +207,31 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
         // begun shutting down. Swallow the press rather than tearing the
         // activity down underneath it.
         Diag.i(C, "back pressed while engine not ready; ignoring");
+    }
+
+    /**
+     * The Back button, as opposed to the Back gesture.
+     *
+     * Gesture navigation hands Back straight to the back dispatcher, which
+     * reaches onSystemBack. Three-button navigation, and hardware or keyboard
+     * Back keys, deliver KEYCODE_BACK as a key event instead, which goes to the
+     * focused view first: SDL's surface consumes it, passes it to the engine as
+     * SDL_SCANCODE_AC_BACK, which nothing handles, and reports it handled -- so
+     * the dispatcher never sees it and Back did nothing at all. Taken here, at
+     * the activity, before any view.
+     *
+     * A game controller's Back is left to SDL, which maps its buttons itself.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                && !SDLControllerManager.isDeviceSDLJoystick(event.getDeviceId())) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                onSystemBack();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -297,11 +372,12 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
         // graphics/../video/masked/*.m2v -- MPEG-2, which is close to free to
         // decode in software. Only the 35 H.264 movies in video/1080p are
         // expensive, they play rarely, and a 720p set ships alongside them.
-        // Audio does not need real-time latency here, and AAudio's low-latency
-        // mode costs a thread wake-up every 1.5 ms on this hardware. The game's
-        // ons.cfg can put it back with `audio-low-latency=1`; command-line
-        // options are parsed before the config file, so the config wins.
-        String[] arguments = new String[] { "--root", dir.getAbsolutePath(), "--hwdecoder", "off", "--audio-low-latency", "0" };
+        // Audio keeps SDL's low-latency default. Turning it off saved a thread
+        // wake-up every 1.5 ms, but over Bluetooth the normal-latency path
+        // drains the stream in bursts larger than the 40 ms SDL keeps ready,
+        // and SDL pads the gap with silence: dropouts and slow-motion music.
+        // The game's ons.cfg can still turn it off with `audio-low-latency=0`.
+        String[] arguments = new String[] { "--root", dir.getAbsolutePath(), "--hwdecoder", "off" };
         Diag.i(C, "handing off to engine, argv " + Arrays.toString(arguments));
         return arguments;
     }

@@ -247,6 +247,15 @@ if [ "$BUILD_TYPE" == "Release" ]; then
       exit 1
     fi
   done
+elif [ "$ONS_ANDROID_KEYSTORE" == "" ]; then
+  # Debug builds are signed with the release identity too, so that they install
+  # over a release build without an uninstall. Without it Gradle falls back to
+  # the throwaway AGP debug key, and the resulting APK cannot replace a release
+  # build on a test device -- uninstalling first clears the configured game
+  # folder and the all-files grant. Warn rather than fail: building without the
+  # identity is legitimate for anyone who does not have it.
+  echo "Warning: ONS_ANDROID_KEYSTORE is not set; signing with the AGP debug key."
+  echo "         This APK cannot be installed over a release-signed build."
 fi
 
 if [ "$GRADLE" != "" ]; then

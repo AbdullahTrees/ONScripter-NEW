@@ -731,7 +731,17 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
             }
         }
 
-        SDLActivity.nativeQuit();
+        // nativeQuit destroys SDL's activity and lifecycle mutexes and its
+        // lifecycle semaphore. If the engine thread outlived the join -- its
+        // shutdown often takes longer than a second -- it is still using them,
+        // and the next lock aborts the process with "pthread_mutex_lock called
+        // on a destroyed mutex". The process is ending anyway, so leaving them in
+        // place costs nothing.
+        if (SDLActivity.mSDLThread == null || !SDLActivity.mSDLThread.isAlive()) {
+            SDLActivity.nativeQuit();
+        } else {
+            Log.v(TAG, "SDLThread still running; leaving SDL's synchronisation objects in place");
+        }
 
         super.onDestroy();
     }

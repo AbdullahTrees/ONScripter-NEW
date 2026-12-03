@@ -24,6 +24,9 @@
         android:name="android.hardware.type.pc"
         android:required="false" />
 
+    <!-- The update check is the only thing that uses the network. Turning the
+         check off in settings stops all of it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- SDL's optional HID driver communicates with already-paired controllers. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -55,6 +58,22 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!--
+          Android-only options. Reachable from the launcher icon's long-press menu
+          and from Settings > Apps > this app, which is what APPLICATION_PREFERENCES
+          puts the gear there for. The engine also opens it on a two-finger long
+          press; see TouchInput.
+        -->
+        <activity
+            android:name=".SettingsActivity"
+            android:label="@string/settings_title"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- Shown after a crash; excluded from recents so it is not resumed later. -->

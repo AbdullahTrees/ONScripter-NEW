@@ -189,6 +189,19 @@ protected:
 
 		int stream;
 
+		// Decode errors since the last packet the codec accepted or frame it
+		// produced. A damaged packet is one error and decoding carries on; a codec
+		// that can no longer work at all -- Android reclaims MediaCodec instances
+		// from backgrounded apps, and every call then returns AVERROR_EXTERNAL --
+		// fails on every call, and must end its stream rather than spin.
+		int consecutiveErrors{0};
+		int lastError{0};
+		uint64_t framesReceived{0};
+		// When the codec last both refused input and had no output, or 0.
+		uint64_t stalledSinceNanos{0};
+		bool failed{false};
+		bool noteDecodeError(int err);
+
 		Decoder(AVCodecContext *context, const AVCodec *codec, int stream)
 		    : codecContext(context), codec(codec), stream(stream) {}
 

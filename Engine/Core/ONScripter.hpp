@@ -49,6 +49,7 @@
 #include <utility>
 #include <atomic>
 #include <array>
+#include <mutex>
 #ifdef USE_STD_REGEX
 #include <regex>
 #endif
@@ -922,7 +923,13 @@ private:
 	// Android asked for memory back. Set from the watch, acted on by the render
 	// thread, which is the only thread allowed to free GPU objects.
 	std::atomic<bool> droidTrimRequested{false};
+	// Defined in Support/Droid/DroidLifecycle.cpp.
 	void droidTrimMemory();
+	void droidConfigureSDL(); // before SDL_Init: hints
+	void droidAttachSDL();    // after SDL_Init: lifecycle watch, timer slack
+	// Whether this stay in the background has saved the global data yet.
+	// Render thread only.
+	bool droidSavedForBackground{false};
 	// currentInputContext(), republished each frame for the Java input layer,
 	// which reads it from its own thread. An atomic rather than letting Java read
 	// the flags directly: they belong to the render thread.
@@ -1557,6 +1564,26 @@ private:
 	// Mion: for music status and fades
 	int playingMusic();
 	int setCurMusicVolume(double volume);
+	/**
+	 * Walks the BGM gain to a new level instead of jumping to it.
+	 *
+	 * Only for changes made while the music is already playing; see Sound.cpp
+	 * for why a jump is audible and when this declines to smooth one.
+	 */
+	struct MusicVolumeRamp {
+		std::mutex lock;
+		SDL_TimerID timer{0};
+		double applied{-1};     ///< level last written to the mixer, -1 if unknown
+		double target{0};
+		double step{0};
+		uint32_t stepsLeft{0};
+		bool onChannel{false};  ///< true for MIX_BGM_CHANNEL, false for the music stream
+	} music_ramp;
+	void applyMusicVolume(double level, bool onChannel);
+	void rampMusicVolume(double level, bool onChannel);
+	void noteMusicVolumeApplied(double level, bool onChannel);
+	void stopMusicVolumeRamp();
+	static uint32_t musicVolumeRampTick(void *data, SDL_TimerID id, uint32_t interval);
 	int setVolumeMute(bool do_mute);
 	void stopCurrentMusicForReplacement();
 
