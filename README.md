@@ -12,7 +12,9 @@ This repository contains the engine only. It does **not** include Umineko game
 data, artwork, audio, or other copyrighted assets. You need an existing legal
 Umineko Project installation.
 
-[**Download the latest release**](https://github.com/AbdullahTrees/ONScripter-NEW/releases/latest)
+[**Download the latest release**](https://github.com/AbdullahTrees/ONScripter-NEW/releases/latest)<br>
+[**Support Ryukishi07, and the original devs of the VN!**](https://store.steampowered.com/bundle/5465/Umineko_When_They_Cry_Complete_Collection/)
+
 
 ## Contents
 
@@ -28,44 +30,9 @@ Umineko Project installation.
 - [Saves and compatibility](#saves-and-compatibility)
 - [Credits](#credits)
 
-## Building from source
-
-Most players should use the release packages. For contributors and platform
-maintainers, install a C++23 compiler, GNU Make, CMake, Meson, Ninja, NASM,
-`pkg-config`, and the normal POSIX build utilities. On Windows, use the MSYS2
-UCRT64 environment. A normal host build is:
-
-```sh
-./configure --release-build --std=gnu++23
-make -j8
-```
-
-On Apple Silicon, `configure` selects arm64 and places the build in
-`DerivedData/MacOSX-aarch64`. macOS builds require macOS 14 or newer.
-The macOS renderer uses Metal. All 18 built-in effects have
-native Metal shaders, including blur, transitions, text, and video conversion.
-The shader sources are embedded; no shader translator is needed at runtime.
-
-Android has its own build, run and debug guide, including the Android Studio
-workflow: [Resources/Docs/Android.md](Resources/Docs/Android.md).
-
-The maintained platform notes and exact Windows prerequisites live in
-[Resources/Docs/ProjectStatus.md](Resources/Docs/ProjectStatus.md).
-
-Security-sensitive native tests are independent of copyrighted game data:
-
-```sh
-cmake -S Tests -B DerivedData/tests -G Ninja
-cmake --build DerivedData/tests
-ctest --test-dir DerivedData/tests --output-on-failure
-```
-
-See [Tests/README.md](Tests/README.md) for sanitizer and fuzzing options and
-[SECURITY.md](SECURITY.md) for the vulnerability-reporting and trust-boundary
-policy.
-
 ## Why use ONScripter-NEW?
 
+- Continues to receive updates, bugfixes to ONScripter-RU and support. 
 - Smoother animation and rain effects, especially on high-refresh displays.
 - Faster menus, text rendering, save/load operations, and scene composition.
 - Modern graphics through SDL3 (Vulkan on Windows/Android, Metal on macOS), with hardware-assisted video
@@ -75,7 +42,7 @@ policy.
 - Engine-side additions to the game's own Config menu, including the renderer
   and display options. These are supplied by the engine, so they appear with
   an unmodified Umineko Project installation.
-- Optional Discord Rich Presence on desktop.
+- Modern features like optional Discord Rich Presence on desktops, controller support.
 
 The goal is simple: preserve the Umineko Project experience while making the
 engine feel at home on modern hardware.
@@ -87,10 +54,10 @@ different priorities:
 
 | | ONScripter-RU | ONScripter-NEW |
 | --- | --- | --- |
-| **Purpose** | The original customized engine behind Umineko Project, with its established compatibility and behavior. | A modern continuation focused on current Umineko Project releases. |
+| **Purpose** | The original baseline engine behind Umineko Project, with its established compatibility and behavior. | A modern continuation focused on current Umineko Project releases with small customizations. |
 | **Graphics** | Retains older rendering paths for wider compatibility. | Uses SDL3 with Vulkan on Windows/Android and Metal on macOS, with native shaders and GPU-accelerated video conversion. |
-| **Performance** | Favors established behavior across many scripts and platforms. | Tunes rendering, rain, text, menus, saves, media, and memory use around Umineko Project. |
-| **Game experience** | Stays close to the upstream engine and original project UI. | Includes maintained Umineko-specific interface, script, control, and quality-of-life fixes. |
+| **Performance** | Favors established behavior across many scripts and platforms. | Tunes rendering, rain, text, menus, saves, media, and memory use around Umineko Project primarily. |
+| **Game experience** | Stays close to the upstream engine and original console UI. | Includes maintained Umineko-specific interface, script, control, and quality-of-life fixes. |
 | **Platforms** | Supports a wider range of older systems and build configurations. | Provides modern 64-bit Windows, macOS (Apple Silicon and Intel), and Android packages. |
 | **Best choice when…** | You need the original engine, its broader historical configurations, or an older-system build. | You want the maintained modern engine and release package for Umineko Project. |
 
@@ -180,8 +147,8 @@ for certain actions like screenshots, and it cannot be turned off for one app. U
 
 ## Saves and compatibility
 
-The engine is designed for compatible Umineko Project release data and keeps
-support for saves created by the preceding ONScripter-RU-based builds. As with
+The engine is designed for compatible Umineko Project release data and is backwards compatible
+with saves created by the preceding ONScripter-RU-based builds. As with
 any engine or script update, keeping a backup of your saves and game directory
 is recommended.
 
@@ -199,6 +166,42 @@ iCloud instead, pass `--enable-icloud` to keep using those saves. There are plan
 This fork primarily tests and aims for perfect operation on Umineko Project's
 scripts. Games written for ONScripter and its compatible forks should also run: That is untested,
 though — please try other scripts that run on ONScripter-RU and let us know how it works. Umineko-specific behaviour is gated behind the game's own `;gameid`.
+
+## Building from source
+
+Most players should use the release packages. For contributors and platform
+maintainers, install a C++23 compiler, GNU Make, CMake, Meson, Ninja, NASM,
+`pkg-config`, and the normal POSIX build utilities. On Windows, use the MSYS2
+UCRT64 environment. A normal host build is:
+
+```sh
+./configure --release-build --std=gnu++23
+make -j8
+```
+
+On Apple Silicon, `configure` selects arm64 and places the build in
+`DerivedData/MacOSX-aarch64`. macOS builds require macOS 14 or newer.
+The macOS renderer uses Metal. All 18 built-in effects have
+native Metal shaders, including blur, transitions, text, and video conversion.
+The shader sources are embedded; no shader translator is needed at runtime.
+
+Android has its own build, run and debug guide, including the Android Studio
+workflow: [Resources/Docs/Android.md](Resources/Docs/Android.md).
+
+The maintained platform notes and exact Windows prerequisites live in
+[Resources/Docs/ProjectStatus.md](Resources/Docs/ProjectStatus.md).
+
+Security-sensitive native tests are independent of copyrighted game data:
+
+```sh
+cmake -S Tests -B DerivedData/tests -G Ninja
+cmake --build DerivedData/tests
+ctest --test-dir DerivedData/tests --output-on-failure
+```
+
+See [Tests/README.md](Tests/README.md) for sanitizer and fuzzing options and
+[SECURITY.md](SECURITY.md) for the vulnerability-reporting and trust-boundary
+policy.
 
 ## Credits
 
