@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.materialswitch.MaterialSwitch;
 
+import java.io.File;
 import java.text.DateFormat;
 import java.util.Date;
 
@@ -36,9 +37,10 @@ import java.util.Date;
  *       game is not in front.</li>
  *   <li>Settings &gt; Apps &gt; ONScripter-NEW, via the APPLICATION_PREFERENCES
  *       intent filter. Costs nothing, but few people look there.</li>
- *   <li>Two fingers held still on the game canvas. The one free gesture: three
- *       fingers are taken by OEM screenshot gestures on OnePlus and OPPO, and
- *       the edges belong to the system's back and navigation gestures.</li>
+ *   <li>One finger held still on the game canvas for five seconds (see
+ *       TouchInput). Three fingers are taken by OEM screenshot gestures on
+ *       OnePlus and OPPO, and the edges belong to the system's back and
+ *       navigation gestures.</li>
  * </ul>
  */
 public class SettingsActivity extends AppCompatActivity {
@@ -47,6 +49,7 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialSwitch mUpdateSwitch;
     private MaterialButton mCheckNow;
     private TextView mUpdateStatus;
+    private TextView mGameFolder;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,6 +73,7 @@ public class SettingsActivity extends AppCompatActivity {
 
         mCheckNow.setOnClickListener(v -> checkNow());
 
+        mGameFolder = findViewById(R.id.game_folder);
         MaterialButton changeFolder = findViewById(R.id.change_folder);
         changeFolder.setOnClickListener(v -> {
             Intent intent = new Intent(this, SetupActivity.class);
@@ -78,6 +82,19 @@ public class SettingsActivity extends AppCompatActivity {
         });
 
         refreshUpdateState();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Here rather than in onCreate: "Change game folder" leaves this screen
+        // for SetupActivity, and the path should be the new one on the way back.
+        File root = GameStorage.getConfiguredRoot(this);
+        if (root != null) {
+            mGameFolder.setText(root.getAbsolutePath());
+        } else {
+            mGameFolder.setText(R.string.settings_no_game_folder);
+        }
     }
 
     private void checkNow() {
