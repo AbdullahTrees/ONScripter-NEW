@@ -150,8 +150,8 @@ The app has a settings screen of its own, separate from the game's Config menu.
 It holds an update check, which looks at the latest GitHub release once a week
 and offers the download page when there is a newer one, and a switch to turn
 that off. Reach it by long-pressing the app icon on your home screen, from
-**Settings > Apps > ONScripter-NEW**, or by holding two fingers on the screen
-during the game.
+**Settings > Apps > ONScripter-NEW**, or by holding one finger still on the
+screen for five seconds during the game.
 
 ### Verifying downloads
 
@@ -160,32 +160,23 @@ Windows, macOS, and Android downloads arrived unchanged.
 
 ## Android controls
 
-There is no on-screen pad: the engine draws the whole screen, so everything is
-a gesture. Where an action has more than one, any of them will do.
+There are no on-screen controls for touchscreen releases like Android. You can navigate through most of the game using touch alone, but some quality-of-life features may require the following gestures. 
 
 | Action | Gesture |
 | --- | --- |
 | Advance the text | Tap |
-| Open the menu | Press and hold<br>Two-finger tap<br>System Back (gesture, button or key) |
+| Open the menu | Two-finger tap<br>System Back (gesture, button or key) |
 | Skip | Two-finger swipe right |
 | Auto mode | Two-finger swipe left |
 | Open the backlog | Two-finger drag down |
 | Scroll the backlog | One finger, or two, dragged up or down<br>Tap the scrollbar arrows, or hold one to keep paging |
 | Jump back to a line | Three-finger tap on it<br>Two fingers pressed and held on it |
-| Open the app's settings | Two fingers pressed and held, outside the backlog<br>Long-press the app icon on your home screen<br>**Settings > Apps > ONScripter-NEW** |
+| Open the app's settings | Long press(5 seconds)<br>Long-press the app icon on your home screen<br>**Settings > Apps > ONScripter-NEW** |
 
-Skip and auto only work while the story is on screen, so a two-finger swipe in
-a menu does nothing rather than turning auto mode on behind it.
 
-Scrolling has momentum: a flick keeps gliding and a touch stops it.
-
-**If three-finger gestures do nothing**, your phone is taking them before the
-game sees them. OnePlus and OPPO cancel every touch of three or more fingers
-for their screenshot gesture, and it cannot be turned off for one app. Hold two
-fingers in the backlog instead; it does the same jump.
-
-A tap still counts if your finger slides a little, up to the width of a normal
-button, so a firm press on a small target is not lost.
+**Note: If three-finger gestures do nothing**, your phone is taking those inputs before the
+game sees them. Some OEMs like OnePlus and OPPO use three or more fingers as a system-wide gesture
+for certain actions like screenshots, and it cannot be turned off for one app. Use the other gestures as a fallback instead. 
 
 ## Saves and compatibility
 
@@ -202,24 +193,23 @@ so updating never starts you on an empty profile. To share one profile between
 languages, back up all profiles and copy your preferred profile's contents into
 `UminekoPS3ficationEn`. Separate profiles are not merged automatically.
 
-Desktop builds use local saves by default. Pass `--enable-icloud` to use
-iCloud storage on macOS or Windows; `--disable-icloud` selects local storage.
-If an existing installation saved to iCloud, use `--enable-icloud` to continue
-using those saves.
+Desktop builds save locally. If an older ONScripter-RU installation saved to
+iCloud instead, pass `--enable-icloud` to keep using those saves. There are plans to deprecate this in future releases to maintain consistency.  
 
-This fork deliberately favors Umineko Project over compatibility with unrelated
-ONScripter games. For other titles, use ONScripter-RU or the engine recommended
-by that project.
+This fork primarily tests and aims for perfect operation on Umineko Project's
+scripts. Games written for ONScripter and its compatible forks should also run: That is untested,
+though — please try other scripts that run on ONScripter-RU and let us know how it works. Umineko-specific behaviour is gated behind the game's own `;gameid`.
 
 ## Credits
 
 `ONScripter-NEW` builds on the work of:
 
-- timftw21 (Derek Timm) for originally creating ONScripter-NEW
 - Ogapee and the original ONScripter contributors
 - “Uncle” Mion Sonozaki and ONScripter-RU contributors
 - Umineko Project
-- The SDL, FFmpeg, and other open-source library communities
+- timftw21 (Derek Timm) for originally creating ONScripter-NEW
+- AbdullahTrees for maintaining ONScripter-NEW and adding in modern Android support
+- The SDL, FFmpeg, and other open-source library communities used in this work
 
 AI-assisted tools were used for parts of code review, modernization,
 documentation, and release verification. Changes and release builds were
