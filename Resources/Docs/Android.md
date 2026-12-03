@@ -513,16 +513,15 @@ its buttons.
 
 | Gesture | Sends | Where | Notes |
 | --- | --- | --- | --- |
-| Tap | Left click at the point | Everywhere | Preceded by a move, or it lands on no button. May wander up to 48 dp |
+| Tap | Left click at the point | Everywhere | Preceded by a move, or it lands on no button. May wander up to 48 dp. Held 1 s or more, it is not a tap |
 | Two-finger tap | Right click | Everywhere | Menu |
-| Long press | Right click | Everywhere | 400 ms, held still |
+| Long press | Opens the Android settings screen | Everywhere | 5 s, held still, one finger, not within 48 dp of the edge; vibrates |
 | System Back (gesture, button or key) | Right click | Everywhere | `ONSActivity.onSystemBack` |
 | Two-finger drag | Wheel, proportional | Everywhere | 100 px of finger per tick, with momentum |
 | Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Novel, text | Horizontal only |
 | One-finger drag | Wheel, proportional | Backlog | With momentum; a drag that scrolls does not also click |
 | Three-finger tap | Middle click (jump to line) | Backlog | Nothing elsewhere |
 | Two-finger long press | Middle click (jump to line) | Backlog | 800 ms |
-| Two-finger long press | Opens the Android settings screen | Everywhere else | 800 ms; vibrates, see *The Android settings screen* |
 | Scrollbar arrow | Page up/down, repeating while held | Backlog | |
 
 A two-finger touch commits to an axis once it passes the touch slop: vertical
@@ -1328,12 +1327,21 @@ whole canvas and modern Android has no menu key:
   replacement for the menu key. Only reachable while the game is not in front.
 - *System App info.* An `android.intent.action.APPLICATION_PREFERENCES` filter
   puts a gear in Settings > Apps > this app. Costs nothing; few people look there.
-- *In game: a two-finger long press.* Two fingers held still for 800 ms, outside
-  the backlog. Two fingers survive the OEM gesture capture that cancels
-  three-finger touches on OnePlus and OPPO (see *Touch input*), and nothing else
-  uses a still two-finger hold. It vibrates briefly on recognition, because
-  nothing is drawn on the canvas to say it fired. The host does the haptic, not
+- *In game: a five-second long press.* One finger held still for 5 s. It was
+  a two-finger 800 ms hold at first; it moved to one finger once the old 400 ms
+  one-finger right click was dropped, since that only duplicated the two-finger
+  tap and System Back. It vibrates briefly on recognition, because nothing is
+  drawn on the canvas to say it fired. The host does the haptic, not
   `TouchInput`, which has no `Context`.
+
+  A reading screen gets rested on, so the hold is guarded against accidents:
+  it must stay inside the touch slop the whole time, a second finger cancels
+  it, a press that starts within 48 dp of the surface edge (where a gripping
+  hand sits) never arms, and a press lifted after 1 s but before 5 s does
+  nothing at all rather than clicking -- so a resting thumb does not advance
+  the text when it lifts, and a player can abort by letting go. Reaching it by
+  mistake costs nothing: Back returns to the game where it was, and the
+  release after it fires is swallowed.
 
 Rejected: three or more fingers (OEMs take them), edge swipes (the system's back
 and navigation gestures; Back is already the right click), volume keys (they

@@ -19,7 +19,7 @@ import org.libsdl.app.SDLActivity;
  * multi-gesture branch of ONScripter::touchEvent opens with
  * "#if defined(ONS_USE_SDL3) return false;", leaving two-finger scrolling and
  * the multi-finger swipes as dead code. This class adds those, and a
- * long-press alternative to the two-finger right-click.
+ * one-finger hold that opens the app's own settings screen.
  *
  * Which events reach the engine at all is the part that constrains the design.
  * Its dispatch switch in Event.cpp is split:
@@ -77,13 +77,41 @@ final class TouchInput {
     private static final int FINGERS_RIGHT = 2;
     private static final int FINGERS_MIDDLE = 3;
 
-    /** Held still for this long with one finger is a right-click. */
-    private static final long LONG_PRESS_MS = 400;
+    /**
+     * Held still for this long with one finger opens the app's settings.
+     *
+     * Five seconds, because the screen is a reading surface: a thumb rests
+     * on it, a hand grips the edge of it, and nothing a player does on purpose
+     * in a novel involves holding one finger still that long. It used to be a
+     * 400 ms right-click, which duplicated the two-finger tap and System Back
+     * and opened the menu whenever a press lingered.
+     *
+     * Guarded against accidents four ways, all in this class:
+     *   - held still: past the touch slop it is a drag and the hold is off;
+     *   - one finger throughout: a second finger turns it into a two-finger
+     *     gesture and the hold is off;
+     *   - not from the edge: a press that starts within HOLD_EDGE_DP of the
+     *     surface edge never arms, since that is where a gripping hand rests;
+     *   - an abandoned hold does nothing: lifting after ABANDONED_HOLD_MS but
+     *     before the hold fires is not a tap, so a resting thumb lifted at
+     *     two seconds does not advance the text, and a player who changes
+     *     their mind can just let go.
+     * What it opens is harmless to reach by mistake: Back returns to the game
+     * exactly where it was, and the release that follows is swallowed so no
+     * click lands behind it.
+     */
+    private static final long SETTINGS_HOLD_MS = 5000;
+
+    /** A one-finger press held this long without firing is no longer a tap. */
+    private static final long ABANDONED_HOLD_MS = 1000;
+
+    /** A press that starts this close to the surface edge cannot open settings. */
+    private static final float HOLD_EDGE_DP = 48f;
 
     /**
      * Held still for this long with two fingers is the backlog's jump-to-line.
      *
-     * Longer than the one-finger press, because it has to outlast the window in
+     * Longer than a tap, because it has to outlast the window in
      * which two fingers landing slightly apart in time still read as a
      * two-finger tap, and because nothing should fire it by accident while the
      * user is settling into a scroll.
@@ -213,6 +241,7 @@ final class TouchInput {
     private final int touchSlop;
     private final int swipeThreshold;
     private final float tapDrift;
+    private final float holdEdge;
 
     private State state = State.IDLE;
     private int touchDeviceId;
@@ -255,17 +284,14 @@ final class TouchInput {
         if (state != State.ONE_PENDING) {
             return;
         }
-        Diag.i(C, "gesture: long press -> right click");
-        click(FINGERS_RIGHT, startX, startY);
+        Diag.i(C, "gesture: long press -> Android settings" + ctxSuffix(gestureContext));
         state = State.SPENT;
+        openSettings();
     };
 
     /**
      * Two fingers held still: the backlog's jump-to-line, without three fingers.
-     *
-     * Everywhere else it opens the Android settings screen. Two fingers are the
-     * one gesture free to carry it: OEMs take three, and the system takes the
-     * edges (see Android.md).
+     * Nothing anywhere else; the settings screen moved to the one-finger hold.
      */
     private final Runnable twoLongPress = () -> {
         if (state != State.TWO || multiMoved) {
@@ -274,10 +300,6 @@ final class TouchInput {
         if ((gestureContext & CONTEXT_BACKLOG) != 0) {
             Diag.i(C, "gesture: two-finger long press -> jump to line" + ctxSuffix(gestureContext));
             click(FINGERS_MIDDLE, startX, startY);
-        } else {
-            Diag.i(C, "gesture: two-finger long press -> Android settings"
-                    + ctxSuffix(gestureContext));
-            openSettings();
         }
         state = State.SPENT;
     };
@@ -336,6 +358,7 @@ final class TouchInput {
         // one, and a swipe should not fire while the user is still deciding.
         this.swipeThreshold = config.getScaledTouchSlop() * 6;
         this.tapDrift = TAP_DRIFT_DP * density;
+        this.holdEdge = HOLD_EDGE_DP * density;
     }
 
     /**
@@ -458,8 +481,7 @@ final class TouchInput {
             if (arrow != 0) {
                 // One page now, then repeat while the finger stays down. Marking
                 // the gesture spent stops the release firing a left click and
-                // stops the long press firing a right click, which would close
-                // the backlog out from under the repeat.
+                // stops the hold opening settings out from under the repeat.
                 //
                 // Safe to take the press over only because the engine confirmed
                 // the backlog is what is waiting for input. Everywhere else this
@@ -480,7 +502,11 @@ final class TouchInput {
         // Move the cursor immediately so anything under the finger is hovered
         // before a tap resolves.
         motion(x, y);
-        handler.postDelayed(longPress, LONG_PRESS_MS);
+        if (x >= holdEdge && y >= holdEdge
+                && x <= mapper.surfaceWidth() - holdEdge
+                && y <= mapper.surfaceHeight() - holdEdge) {
+            handler.postDelayed(longPress, SETTINGS_HOLD_MS);
+        }
     }
 
     private void beginMulti(MotionEvent event) {
@@ -614,7 +640,14 @@ final class TouchInput {
         // milliseconds into the glide; stopping it here killed every fling. A new
         // touch still stops the glide, in beginSingle and beginMulti.
         stopPaging();
-        if (state == State.ONE_PENDING) {
+        long held = event.getEventTime() - startTime;
+        if ((state == State.ONE_PENDING || state == State.ONE_DRAG) && !singleScrolled
+                && held >= ABANDONED_HOLD_MS) {
+            // A press held this long was a resting thumb or a settings hold let
+            // go early. Neither meant to click what was under it.
+            Diag.i(C, "gesture: hold abandoned after " + held + " ms -> nothing"
+                    + ctxSuffix(gestureContext));
+        } else if (state == State.ONE_PENDING) {
             Diag.i(C, "gesture: tap -> left click" + ctxSuffix(gestureContext));
             click(FINGERS_LEFT, x, y);
         } else if (state == State.ONE_DRAG && singleScrolled) {
