@@ -119,6 +119,24 @@ jobs:
           cmake -S Tests -B DerivedData/tests -G Ninja
           cmake --build DerivedData/tests
           ctest --test-dir DerivedData/tests --output-on-failure
+      # The release's Windows download. The job already builds the engine
+      # against the dependency recipes, so the binary here is the one a
+      # release ships; only collecting it was missing. Game scripts and menu
+      # graphics are deliberately absent -- releases ship the engine only.
+      - name: Stage the Windows package
+        shell: msys2 {0}
+        run: |
+          mkdir -p DerivedData/Release/windows-x86_64
+          cp DerivedData/MinGW-x86_64/onscripter-new.exe DerivedData/Release/windows-x86_64/
+          # configure keeps the debug symbols, so the packaged copy is stripped
+          # here, the way the makefile's final target does: 39 MB down to 15.
+          strip -p --strip-all DerivedData/Release/windows-x86_64/onscripter-new.exe
+          cp LICENSE LICENSE-BSD LICENSE-GPLv2 DerivedData/Release/windows-x86_64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onscripter-new-windows-x86_64
+          path: DerivedData/Release/windows-x86_64/
+          if-no-files-found: error
 
   linux-sanitizers-and-fuzz:
     runs-on: ubuntu-latest
