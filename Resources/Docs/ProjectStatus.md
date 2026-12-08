@@ -131,7 +131,8 @@ removed.
 
 ## Verification
 
-The repository has a CMake/CTest native test project and Windows build/test CI.
+The repository has a CMake/CTest native test project, Windows UCRT64 build/test
+CI, and macOS build/test/package jobs for Apple Silicon and Intel.
 Standalone tests cover archive indexes, command-line validation, serialized
 state, regular expressions, and multidimensional variables, including
 zero-index transient array references. Their assertions remain enabled in

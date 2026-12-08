@@ -47,8 +47,12 @@ when, read the git log.
   - [Profiling and CPU accounting](#profiling-and-cpu-accounting)
 - [The on-screen performance counter](#the-on-screen-performance-counter)
   - [Always force-stop between launches](#always-force-stop-between-launches)
+  - [Testing touch from the shell](#testing-touch-from-the-shell)
   - [Test a Java-only change without a native rebuild](#test-a-java-only-change-without-a-native-rebuild)
   - [Test a link-flag change without relinking](#test-a-link-flag-change-without-relinking)
+- [Updates and settings](#updates-and-settings)
+  - [Checking for updates](#checking-for-updates)
+  - [The Android settings screen](#the-android-settings-screen)
 - [Backlog](#backlog)
   - [Defects](#defects)
   - [Performance](#performance)
@@ -114,11 +118,12 @@ export ANDROID_SDK_ROOT="$HOME/AppData/Local/Android/Sdk"   # Windows
 make -j$(nproc)
 ```
 
-The first run compiles 17 dependencies from source — see *Why the first build is
-slow*. Later runs reuse the `.pkgs` stamps and only recompile engine code.
+The first run compiles the 14 native dependencies from source — see *Why
+the first build is slow*. Later runs reuse the `.pkgs` stamps and only
+recompile engine code.
 
-**Path B — reuse a released binary.** Fast, and sufficient for all Java-side
-work.
+**Path B — reuse a released binary.** Fast, and sufficient for Java-side work
+that does not change the JNI contract or the pinned SDL version.
 
 Because everything is statically linked into `libmain.so` (see *Native
 architecture*), a binary from any release is self-contained and can be dropped
@@ -185,10 +190,11 @@ a Windows path. Large data sets transfer faster over MTP.
 
 ### Iteration loop
 
-**Gradle never compiles the engine.** There is no `externalNativeBuild` in the
-project and no C++ task of any kind, so pressing Run after editing engine
-sources would otherwise package the previous binary and silently omit the
-change. `checkEngineFreshness` guards against that: it compares the newest file
+**Gradle does not compile the engine by default.** There is no
+`externalNativeBuild`; the optional `buildEngine` task delegates to `make` as
+described below. Without that opt-in, pressing Run after editing engine
+sources would package the previous binary and silently omit the change.
+`checkEngineFreshness` guards against that: it compares the newest file
 under `Engine/`, `Support/` and `External/` against the staged library and fails
 the build if sources are newer.
 
@@ -267,8 +273,10 @@ make apk                   → Scripts/apkbuild.tool → Gradle → onscripter-n
 
 ### Why the first build is slow
 
-`make` builds **17 dependencies from source** before it touches engine code, once
-per ABI. The bottleneck is not compilation — that is parallel at `-j$(nproc)` —
+`make` builds **14 dependencies from source** before it touches engine code,
+once per ABI (SDL3, SDL3_image, SDL3_mixer, FFmpeg, freetype, harfbuzz,
+fribidi, libass, libpng, jpeg, libogg, libvorbis, zlib, bzip2 -- the names
+under `.pkgs`, where `onscrlib` is the meta-stamp, not a package). The bottleneck is not compilation — that is parallel at `-j$(nproc)` —
 but the autotools `configure` scripts, which are strictly serial and spawn one
 compiler process per feature probe (FFmpeg's runs on the order of a thousand).
 MSYS emulates `fork()`, making process creation 10–50x more expensive than on
@@ -283,7 +291,8 @@ reusing an incompatible static archive. Building only `arm64` roughly halves
 the initial cost; `x86_64` is emulator-only.
 
 No prebuilt dependency bundles are published — `onscrlib` is only a meta-package
-listing dependencies, and releases ship just the APK and a Windows zip. The
+listing dependencies. Release packages contain the linked engines and game
+script/loose-asset updates, not reusable dependency archives. The
 dependency build can still be skipped entirely for Java-side work by reusing the
 already-linked `libmain.so` from a release APK; see *Step 1 — obtain an engine
 binary*.
@@ -425,23 +434,32 @@ overrides are load-bearing; removing any of them breaks startup.
 | `getLibraries()` | `{"main"}` | No `libSDL3.so` exists |
 | `getMainFunction()` | `"main"` | Engine exports `main`, not `SDL_main` |
 | `getArguments()` | `{"--root", <game folder>, "--hwdecoder", "off"}` | Names the folder, and forces software video decode |
-| `onCreate()` | — | Claims Back, relaxes orientation on large screens, asks the panel for 60Hz |
+| `onCreate()` | — | Builds `TouchInput`, sets the scoped-storage environment, adds the performance view, relaxes orientation on large screens, asks the panel for 60Hz |
+| `onSystemBack()` | — | Turns Back into a right click, through SDL's AndroidX dispatcher and `dispatchKeyEvent` |
 
 `--root` is the user-selected folder when one is configured and the app-scoped
 directory otherwise, not always the scoped path. `--hwdecoder off` is not a
 preference: see the MediaCodec entry in the backlog for why hardware decode
 cannot currently survive being backgrounded.
 
+The game folder's `ons.cfg` is parsed after argv. A `key=value` entry keeps the
+whole value through the end of its line, including spaces within a path;
+leading and trailing spaces and tabs are trimmed. Write paths without added
+quotes, matching the engine's own config writer. Most options can override the
+launch defaults (for example, `audio-low-latency=0`), but an established `--root`
+cannot be redefined. Unknown configuration keys are ignored; unknown
+command-line options still produce a warning.
+
 ### The Java layer is not a launcher
 
 It is tempting to read `SDLActivity` as a thin shim that opens a native
 application. It is not. Android exposes no way for native code to obtain a
 window, input events or an audio device on its own, so the Java side owns all of
-it and bridges back over JNI. Current size:
+it and bridges back over JNI. The vendored sources are:
 
 | Vendored SDL3 | Lines | `native` methods |
 | --- | --- | --- |
-| `SDLActivity.java` | 2286 | 44 |
+| `SDLActivity.java` | 2296 | 44 |
 | `SDLControllerManager.java` | 1021 | 10 |
 | `HIDDeviceBLESteamController.java` | 912 | 0 |
 | `HIDDeviceManager.java` | 730 | 8 |
@@ -454,27 +472,37 @@ it and bridges back over JNI. Current size:
 | `SDLSensorManager.java` | 72 | 0 |
 | `HIDDevice.java` | 21 | 0 |
 
-That vendored half is ~6270 lines and 67 native entry points covering the
+That vendored half is ~6280 lines and 67 native entry points covering the
 rendering surface, touch/key/mouse/gamepad input, sensors, IME and soft
 keyboard, audio device lifecycle, USB and Bluetooth HID, clipboard, permissions,
 and translation of the activity lifecycle into SDL events. On an SDL upgrade,
 merge the matching upstream Java sources while preserving the project's
 activity, Back navigation, dialog teardown and Bluetooth permission handling.
 
+- `SDLActivity` extends `AppCompatActivity` and routes Back through
+  `OnBackPressedDispatcher` to the overridable `onSystemBack` hook. Its
+  message-box completion guard releases a native thread blocked on a dialog
+  when the activity is torn down.
+- `HIDDeviceManager` uses AndroidX receiver registration, keeps USB permission
+  replies in a private receiver, and checks Bluetooth permissions.
+- `HIDDeviceBLESteamController` handles Bluetooth permission loss during GATT
+  operations and disconnects the affected controller safely.
+
 | Project-owned | Lines | Role |
 | --- | --- | --- |
-| `TouchInput.java` | 742 | Fingers re-emitted as mouse events; gestures |
-| `ONSActivity.java` | 391 | The SDL contract, Back, orientation, refresh rate |
-| `CrashReport.java` | 243 | Report capture, and `ApplicationExitInfo` recovery |
-| `GameStorage.java` | 214 | Tree URI to path, permission state, save layout |
+| `TouchInput.java` | 790 | Fingers re-emitted as mouse events; gestures |
+| `ONSActivity.java` | 374 | The SDL contract, Back, orientation, refresh rate |
+| `PerfOverlayView.java` | 261 | Native performance samples, drawn above the SDL surface |
+| `CrashReport.java` | 261 | Report capture, and `ApplicationExitInfo` recovery |
 | `SetupActivity.java` | 217 | Launcher: permission, folder picker, handoff |
+| `GameStorage.java` | 214 | Tree URI to path, permission state, save layout |
 | `Diag.java` | 124 | Logging on `ONSJava`, plus the uncaught handler |
-| `RestartActivity.java` | 90 | Clean engine restart after a folder change |
 | `CrashActivity.java` | 93 | Shows the last report |
+| `RestartActivity.java` | 90 | Clean engine restart after a folder change |
 | `ONSApplication.java` | 19 | Installs the crash handler before any activity |
 
-Nine project-owned files, ~1820 lines, all of `Resources/Droid/src` that is
-safe to edit. Twenty-one Java sources in total.
+Ten project-owned files, ~2440 lines, are the normal edit surface in
+`Resources/Droid/src`. There are twenty-two Java sources in total.
 
 ### Touch input
 
@@ -483,14 +511,77 @@ and re-emits fingers as mouse events, because the engine's Android dispatch
 turns SDL finger events into position-only updates -- there is no touch path to
 its buttons.
 
-| Gesture | Sends | Notes |
-| --- | --- | --- |
-| Tap | Left click at the point | Preceded by a move, or it lands on no button |
-| Two-finger tap | Right click | Menu |
-| Long press | Right click | 400 ms, held still |
-| Two-finger drag | Wheel, proportional | 100 px of finger per tick, with momentum |
-| Three-finger tap | Middle click in the backlog, skip elsewhere | Context-dependent |
-| Scrollbar arrow (backlog) | Page up/down, repeating while held | Backlog only |
+| Gesture | Sends | Where | Notes |
+| --- | --- | --- | --- |
+| Tap | Left click at the point | Everywhere | Preceded by a move, or it lands on no button. May wander up to 48 dp. Held 1 s or more, it is not a tap |
+| Two-finger tap | Right click | Everywhere | Menu |
+| Long press | Opens the Android settings screen | Everywhere | 5 s, held still, one finger, not within 48 dp of the edge; vibrates |
+| System Back (gesture, button or key) | Right click | Everywhere | `ONSActivity.onSystemBack` |
+| Two-finger drag | Wheel, proportional | Everywhere | 100 px of finger per tick, with momentum |
+| Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Novel, text | Horizontal only |
+| One-finger drag | Wheel, proportional | Backlog | With momentum; a drag that scrolls does not also click |
+| Three-finger tap | Middle click (jump to line) | Backlog | Nothing elsewhere |
+| Two-finger long press | Middle click (jump to line) | Backlog | 800 ms |
+| Scrollbar arrow | Page up/down, repeating while held | Backlog | |
+
+A two-finger touch commits to an axis once it passes the touch slop: vertical
+scrolls, horizontal is a swipe. Before that, a quick sideways swipe never
+counted as moving and fired a two-finger tap's right click.
+
+**A tap may wander 48 dp.** The touch slop is a drag's threshold, not a tap's:
+at 8 dp it is about 1.3 mm, less than a thumb wobbles on a button it is
+pressing. Past it the press became a drag, and because a one-finger drag meant
+nothing outside the backlog, the release clicked nothing at all -- a firm tap
+that slid 2 mm was discarded in silence. Measured on the Redmi Note 11
+(2026-11-28), with `adb shell input swipe x y x+d y 150`: `d` of 10 and 18 px
+clicked, 22 px and above did not, which is the predicted 8 dp x 2.625. The
+release now still clicks as long as it lands within one Android touch target,
+48 dp, of where it started, and nothing scrolled on the way; 100 and 126 px
+click, 200 and 400 px do not.
+
+**A gesture is bound to the screen it started on.** `TouchInput` reads
+`nativeInputContext` once, when the fingers go down, and every later test in
+that gesture uses the value it recorded. That is what keeps a fling off the
+screen its own drag opened, and it is why the skip and auto swipes no longer
+fire in menus: they are actions on a story being read, and a swipe in Config
+used to toggle auto mode behind the menu. Measured contexts, same device and
+date: the novel reports `novel`, the backlog `backlog paged`, and the title
+screen, its episode menu, Config and the Picture Box all report nothing at all,
+so the `novel | text` gate leaves them alone.
+
+Every gesture's log line ends with the context it fired on, `[ctx novel]` or
+`[ctx backlog paged]`, which is the quickest way to tell a gesture that did not
+fire from one that fired on a screen that ignored it.
+
+**The momentum belongs to the screen the drag was thrown on.** A vertical
+two-finger drag keeps gliding after the fingers leave, at 1/60 s steps with
+friction. Two things had to be right for that to work at all. The glide starts
+at the first finger's `ACTION_POINTER_UP`, so the `ACTION_UP` for the last
+finger arrives a few milliseconds later and must not stop it -- it did, which
+killed every fling; a new touch stops the glide instead. And a drag down in the
+novel is a wheel up, which opens the backlog, so the gesture's own leftover
+velocity would scroll the screen it just opened. `TouchInput` records the input
+context when the fingers go down and drops the fling, or stops a running one,
+as soon as the context differs.
+
+The swipes were three-finger in the SDL2 handler this layer replaced, which also
+had swipe down send Tab (the backlog, in generic ONScripter games) and swipe up
+mute. They moved to two fingers because of the systems below. The vertical ones
+were dropped: vertical is scrolling, a two-finger drag down already opens the
+backlog, and this script binds Tab in the novel's click-wait (`*text_cwlp`,
+`gettab`) to `*log_jump_next_chapter`, so that swipe asked to skip story. Mute
+is in the game's menu.
+
+**Some systems take three-finger touches away.** OnePlus and OPPO (ColorOS /
+OxygenOS) claim every touch of three or more fingers for their own gestures --
+screenshot, area screenshot, Flash Memory -- and send the app `ACTION_CANCEL`.
+On the OnePlus Pad no three- or four-finger touch ever reaches the game, which
+logs `gesture: THREE (n fingers) cancelled by the system` for each, so the
+backlog's jump-to-line has no touch route there. On the Redmi Note 11, running a
+non-MIUI system, the same three-finger tap jumps to the line. No app API can opt
+out of OEM gestures; the system's own game setting (`three_finger_prevent_game_new`,
+for apps added to the Games app) or turning the gestures off in Settings are the
+only ways round it.
 
 Two details are worth knowing before changing any of it. The engine groups
 simultaneous fingers within 80 ms to decide a button, so a two-finger tap is two
@@ -498,7 +589,17 @@ finger-ups in quick succession rather than a particular finger id. And a left
 click resolves against `hoveringButton`, which only `mouseMoveEvent` updates, so
 every click has to be preceded by a move or it hits nothing.
 
-The last two rows change meaning by where the game is. They ask the engine
+**Back arrives two ways.** The gesture goes to the back dispatcher, which calls
+`onSystemBack`. The three-button bar's Back, and hardware or keyboard Back keys,
+arrive as `KEYCODE_BACK` key events, which go to the focused view first: SDL's
+surface consumed them, sent the engine `SDL_SCANCODE_AC_BACK`, which nothing
+handles, and reported them handled, so the dispatcher never ran and Back did
+nothing on the OnePlus Pad's button bar. This predates the 1.9 move to an
+AndroidX callback; the earlier platform callback missed it the same way.
+`ONSActivity.dispatchKeyEvent` now takes the key at the activity, before any
+view, except from game controllers, whose buttons SDL maps itself.
+
+The three-finger tap and the scrollbar arrows only act in the backlog. They ask the engine
 through `TouchInput.nativeInputContext`, which returns the mask described in
 `ONScripter::InputContext` -- see `currentInputContext` for how the script's own
 `get*_flag` declarations name the screen. Outside the backlog the scrollbar
@@ -538,11 +639,11 @@ The renderer is a genuine full port: the third-party SDL_gpu dependency was
 removed and replaced with SDL3's native `SDL_GPU` API plus precompiled
 SPIR-V/DXIL/MSL shaders under `Engine/Graphics/SDL3GPUShaders/`.
 
-Elsewhere, SDL2 assumptions survive in places and are worth suspecting first when
-Android startup misbehaves. Two known examples, both of which prevented launch:
-the engine declares a plain `main` with no `SDL_main.h` (SDL2 supplied the
-`SDL_main` alias via macro), and the storage code assumed `nativeSetenv` writes
-to libc's `environ` (see below).
+The Java/native startup contract still needs explicit integration: the engine
+declares a plain `main` with no `SDL_main.h`, while stock `SDLActivity` expects
+`SDL_main` and a separate SDL library. The overrides above reconcile those
+differences. `nativeSetenv` does write to libc's environment; it is not a
+remaining SDL3 port defect (see below).
 
 ### Why paths are passed as arguments, not environment variables
 
@@ -606,8 +707,9 @@ It is a separate activity because `SDLActivity` starts the native thread from
 its own lifecycle — the transition to RESUMED with a ready surface is the entry
 point to the C app — and `getArguments()` is read on that thread. There is no
 supported point inside that sequence at which to block for a permission dialog.
-Splitting the decision out also keeps the vendored `SDLActivity` a plain
-`android.app.Activity`; only `SetupActivity` depends on AppCompat.
+The separate setup activity keeps permission and folder selection outside
+SDL's native-thread lifecycle. Both `SetupActivity` and the locally adapted
+`SDLActivity` now extend `AppCompatActivity`.
 
 `GameStorage.resolveTreeUri` does the URI to path conversion. External-storage
 document ids are `<volume>:<relative path>`, with `primary` for built-in storage
@@ -686,6 +788,17 @@ Do not point the fallback environment at the fallback root itself: native
 `getLaunchDir()` would append a second `ONScripter-RU`, making all existing saves
 appear to vanish after an upgrade.
 
+**The global data is written when the app goes to the background.** `saveAll`
+writes `envdata`, `gloval.sav` and `readlbl.sav` (settings, global variables, the
+read-text record skip uses), and the engine calls it only from a slot save,
+`reset`, and `cleanLabel` on quit. Android rarely lets the quit run: a recents
+swipe kills the process about 100-150 ms after `onDestroy` on ColorOS, and a
+low-memory kill gives no warning. On the OnePlus Pad the files had not been
+written for five days of sessions ended that way, so everything outside the save
+slots was being lost. The background block in `waitEvent` now calls `saveAll`
+once per stay in the background; on the Pad the files are written within 70 ms
+of pressing Home.
+
 ### Diagnosing access from the shell
 
 `run-as` cannot answer whether the app can read shared storage. It runs in a
@@ -704,7 +817,12 @@ Android work is not confined to `Resources/Droid`. It spans that directory, the
 files, and the Droid branch of `configure` — link flags in particular live there,
 not in the Gradle project.
 
-Work on this target should stay inside tiers 1 and 2.
+Work on this target should stay inside tiers 1 and 2, and prefer tier 1: a
+self-contained Android block belongs in `Support/Droid/`, with the shared file
+keeping only a call. A member function can live there too -- the declaration
+stays in the class header, the definition moves -- as `WindowController` and
+`ONScripter` members already do. New files go in the Droid branch of
+`configure`'s `SOURCES` (and its header list).
 
 ### Tier 1 — wholly Android-only
 
@@ -712,7 +830,14 @@ Work on this target should stay inside tiers 1 and 2.
 Resources/Droid/**        manifest, build.gradle, gradle wrapper, res/, 22 Java sources
                           (10 project-owned launcher/input/diagnostic classes;
                            the other 12 are vendored SDL3)
-Support/Droid/**          DroidProfile.cpp / .hpp
+Support/Droid/**          DroidLifecycle      start-up hints, lifecycle event watch,
+                                              timer slack, memory trim, relaunch guard
+                          DroidMediaCodec     MediaCodec hwaccel, JNI vm registration
+                          DroidPerfBridge     the Java panel's data, the
+                                              Java-callable functions, and the
+                                              ADPF frame-work session
+                          DroidWindow         applySurfaceGeometry
+                          DroidProfile        sampling profiler (DEBUG/PROFILE)
 Scripts/ndktoolchain.sh   NDK discovery and wrapper toolchain generation
 Scripts/apkbuild.tool     Gradle/AGP packaging
 Scripts/quickdroid.tool   multi-ABI build driver
@@ -721,24 +846,30 @@ Scripts/quickdroid.tool   multi-ABI build driver
 ### Tier 2 — shared files with Android-only regions
 
 Edit shared files only inside `#if defined(DROID)` guards unless a platform-
-neutral refactor is independently verified (62 sites across 19 files):
+neutral refactor is independently verified. There are 74 such conditionals
+across 20 files, counting every preprocessor conditional that names `DROID`,
+including the few that exclude Android. `Engine/Core/Event.cpp` holds 23 of
+them on its own, which is where step 2 of the hoist in
+[AndroidArchitecture.md](AndroidArchitecture.md) would pay off most.
 
 ```
-Engine/Media/HardwareDecoder.cpp     MediaCodec hwaccel, JNI vm registration
+Engine/Media/HardwareDecoder.cpp     dispatch to Support/Droid/DroidMediaCodec
 Engine/Media/VideoDecoder.cpp, Controller.hpp
 Engine/Graphics/GPU.cpp, GPU.hpp
 Engine/Graphics/SDL3GPUCompat.cpp, SDL3GPUCompat.hpp
                                      surface geometry staleness, presentation
                                      suspend while the surface is gone
 Engine/Core/ONScripter.cpp, ONScripter.hpp
-                                     lifecycle event watch and the flags it sets
+                                     calls into DroidLifecycle; the flags the
+                                     lifecycle watch sets
 Engine/Core/Command.cpp, CommandExt.cpp
-Engine/Core/Event.cpp                frame loop: background idle, 60fps cap,
-                                     event thread wait, memory trim
+Engine/Core/Event.cpp                frame loop: background idle and save,
+                                     60fps cap, event thread wait, memory trim,
+                                     resize; calls into DroidPerfBridge
 Engine/Core/Loader.cpp, Animation.cpp
 Engine/Components/Window.cpp, Window.hpp
-                                     applySurfaceGeometry and the changeMode
-                                     path that calls it
+                                     the changeMode path that calls
+                                     applySurfaceGeometry
 Engine/Components/Fonts.cpp          the monospace face the performance
                                      counter draws with
 Support/FileIO.cpp                   storage paths, __android_log logging
@@ -808,11 +939,13 @@ is that path.
 
 Two things to know:
 
-**`--use-logfile` turns logcat output off.** The Android branch in `FileIO::log`
-is guarded by `logMode != LogMode::File`, so file mode falls through to
-`stdout`/`stderr` instead. Those are reopened onto `out.txt` and `err.txt` in
-`getStorageDir()` — see *Where saves go* for what that resolves to. Development builds
-(`#ifndef PUBLIC_RELEASE`) set `LogMode::Console`, which still reaches logcat.
+**`--use-logfile` adds a log file; logcat stays on.** In file mode `FileIO::log`
+writes to logcat and then to `stdout`/`stderr`, which are reopened onto
+`out.txt` and `err.txt` in `getStorageDir()` (`<root>/ONScripter-RU/SaveData/`
+— see *Where saves go*). It used to write the file instead of logcat, so an
+`ons.cfg` carrying the line silenced logcat from that line on, and lost the lines
+logged between it and the reopen. Development builds (`#ifndef PUBLIC_RELEASE`)
+set `LogMode::Console`, which reaches logcat too.
 
 **Java-side crashes are logged separately.** `Diag.installCrashHandler`, wired up
 from `ONSApplication`, logs uncaught exceptions on `ONSJava`, writes a report,
@@ -1047,16 +1180,59 @@ adb shell am start -n org.umineko_project.onscripter_ru/.ONSActivity
 `adb push` to `/sdcard/...` from MSYS needs `MSYS_NO_PATHCONV=1`, otherwise the
 destination is rewritten as a Windows path.
 
+### Testing touch from the shell
+
+One finger can be driven from `adb`; a second cannot, without root.
+
+**Use `input swipe` for a tap, never `input tap`.** `input tap` presses and
+releases in the same millisecond. `TouchInput.click` emits a mouse motion and
+then the finger events together, and the engine resolves a left click against
+`hoveringButton`, which only `mouseMoveEvent` updates -- so with no dwell at all
+the click is decided before the motion that was supposed to aim it has been
+processed, and the first `input tap` on a button only hovers it. A second tap
+then activates it, which looks exactly like a double-tap bug in the app and is
+not one: a real finger rests for 50-150 ms. `input swipe x y x y 120` is a tap
+with a believable dwell, and activates on the first press.
+
+```sh
+adb shell input swipe 2014 581 2014 581 150     # tap, 150 ms dwell
+adb shell input swipe 1200 300 1240 300 150     # tap that drifts 40 px
+adb shell input swipe 1200 300 1200 800 400     # one-finger drag down
+```
+
+Coordinates are the app's, in the rotated landscape surface, so on a 1080x2400
+phone they run 0-2399 across and 0-1079 down. The game canvas is letterboxed
+inside that: at 16:9 on this device it occupies x 240-2160, which is what
+`TouchInput.arrowAt` undoes before testing the scrollbar boxes.
+
+**Two fingers need root.** Protocol B multitouch can be written to the
+touchscreen's event node, but SELinux denies it to the shell domain even though
+`shell` is in group `input` and the node is `crw-rw---- root input`:
+
+```
+$ adb shell sendevent /dev/input/event4 3 47 0
+sendevent: /dev/input/event4: Permission denied
+```
+
+So two-finger taps, swipes, flings, long presses and the three-finger tap cannot
+be exercised from here on a retail device. Either test them by hand, or use an
+instrumentation test, where `UiDevice.performMultiPointerGesture` injects
+through `InputManager` rather than the kernel. Anything that can only be checked
+with two fingers has to be marked as unverified rather than assumed.
+
 ### Test a Java-only change without a native rebuild
 
-The native build takes hours; changes confined to `Resources/Droid/src` do not
-need it. Reuse the existing `libmain.so` and swap only the dex: compile the Java
-sources with `javac --release 17` against the platform `android.jar`, dex them
-with `d8 --min-api 30` (match `minSdk` in `build.gradle`, or the dex is rejected
-on older devices), replace `classes.dex` inside a copy of the APK, then
-`zipalign -f -p 4` and re-sign with `apksigner`. On Windows those build-tools
-binaries need Windows-style paths — convert with `cygpath -w`. The re-signed APK
-will not match the release signature, so uninstall the old one first.
+Changes confined to `Resources/Droid/src` can reuse the existing `libmain.so`,
+provided its JNI contract and SDL version still match. Use `assembleDebug` and
+install the resulting APK as described above; leave `buildEngine` disabled.
+Use `-PallowStaleEngine` only when deliberately reusing a binary whose source
+timestamps trigger the freshness guard.
+
+Compiling against `android.jar` alone is no longer sufficient: the Java sources
+also depend on AndroidX and Material resources. Gradle resolves those
+dependencies, processes resources, dexes and signs the APK. Installing a debug
+APK over a release signed with a different key requires uninstalling the old
+one first.
 
 ### Test a link-flag change without relinking
 
@@ -1070,7 +1246,118 @@ b.add_library("libmediandk.so")
 b.write("libmain-patched.so")
 ```
 
-Repack the patched `.so` into the APK using the dex procedure above.
+Stage the patched `.so` as `DerivedData/Droid-aarch64/onscripter-new`, then
+package it through Gradle as above. This is a diagnostic artifact, so skip
+`buildEngine` and use `-PallowStaleEngine` if needed; a later `make` replaces it.
+
+## Updates and settings
+
+Two Android-only features that have no counterpart on desktop: the app checks
+for its own updates, and it has a settings screen for the options that belong to
+the Java layer rather than to the game.
+
+### Checking for updates
+
+Android users install the APK by hand, so nothing tells them a release happened
+and they fall behind. `UpdateCheck` asks GitHub for the latest release at most
+once every seven days and, when there is a newer one, shows a dialog over the
+canvas with that release's notes and a button to its download page.
+
+Everything is in the Java layer; the engine is not involved and does not need to
+be. The check runs on its own thread from `ONSActivity.onCreate`, and the prompt
+is an ordinary dialog, which is a window of its own: the activity is never
+paused and the engine keeps its surface, so input goes to the dialog while it is
+up and straight back to the game on dismiss.
+
+- *Source.* `GET https://api.github.com/repos/<owner>/<repo>/releases/latest`,
+  where owner and repo come from the `UPDATE_REPO` `buildConfigField` rather than
+  a literal, so a fork's builds never offer upstream's APK -- it is signed with a
+  different key and could not install. The unauthenticated limit is 60 requests
+  an hour per IP, far above one a week. The request sends a `User-Agent` that
+  names the app and nothing about the device.
+- *Comparing.* `compareVersions` strips the tag's `v` and compares the dotted
+  parts as numbers. A string comparison gets the one case that matters wrong:
+  `1.10` sorts before `1.9`. A part that is not a number compares as zero, so a
+  tag like `1.11-rc1` is treated as 1.11 rather than failing the check. Four
+  unit tests in `Resources/Droid/test/UpdateCheckTest.java` cover it.
+- *When.* The last check time lives in `SharedPreferences`. The time is recorded
+  whatever the verdict, because a server that says "you are current" is a
+  completed check.
+- *Installing.* The button opens the release page and the system installer takes
+  over. That needs no permission beyond `INTERNET` and cannot fail halfway
+  through replacing the running app. An in-app installer would need
+  `REQUEST_INSTALL_PACKAGES`, the user's "install unknown apps" grant, and a
+  comparison of the app's own signing certificate against the release one --
+  Android rejects an update signed with a different key, and that failure would
+  land at the end of a download rather than the start.
+- *Failures.* Anything -- no network, DNS, TLS, malformed JSON -- logs one line
+  with the reason and waits for the next window. A check that cannot reach GitHub
+  is not an event the player needs told about.
+- *Permissions.* This is the only thing in the app that uses the network, and it
+  added `INTERNET`. The off switch is also the privacy switch, since every check
+  sends the device's IP to GitHub.
+- *Debug builds.* The automatic check is skipped when `BuildConfig.DEBUG` is set:
+  a development build carries a version name that need not compare sensibly
+  against a release tag, and the APK it would be offered could not install over
+  it anyway. "Check now" on the settings screen deliberately does not skip, which
+  is the only way to exercise the network path without a release build.
+
+Not done: each release also ships an assets ZIP. If an APK update ever requires
+new loose assets in the game folder, the prompt has to say so, or an APK-only
+update leaves a mismatched install.
+
+### The Android settings screen
+
+`SettingsActivity` holds the options that belong to the Java layer: the update
+switch, a "Check now" button, the last-checked time, the installed version, and
+a route back to the folder picker. The game's own options stay in its Config
+menu, which is the same on every platform.
+
+It opens as an activity over `ONSActivity`, so the engine sees the same pause it
+sees when the app is backgrounded, global-data save included. Options the engine
+reads only at start-up have to say they apply on the next launch, or restart
+through `RestartActivity`; like the storage paths, they would reach the engine as
+arguments (see *Why paths are passed as arguments, not environment variables*).
+
+Three ways in, none of which costs anything on screen -- the engine owns the
+whole canvas and modern Android has no menu key:
+
+- *Long-press the launcher icon.* A static "Settings" shortcut in
+  `res/xml/shortcuts.xml`, next to "Change game folder". The standard modern
+  replacement for the menu key. Only reachable while the game is not in front.
+- *System App info.* An `android.intent.action.APPLICATION_PREFERENCES` filter
+  puts a gear in Settings > Apps > this app. Costs nothing; few people look there.
+- *In game: a five-second long press.* One finger held still for 5 s. It was
+  a two-finger 800 ms hold at first; it moved to one finger once the old 400 ms
+  one-finger right click was dropped, since that only duplicated the two-finger
+  tap and System Back. It vibrates briefly on recognition, because nothing is
+  drawn on the canvas to say it fired. The host does the haptic, not
+  `TouchInput`, which has no `Context`.
+
+  A reading screen gets rested on, so the hold is guarded against accidents:
+  it must stay inside the touch slop the whole time, a second finger cancels
+  it, a press that starts within 48 dp of the surface edge (where a gripping
+  hand sits) never arms, and a press lifted after 1 s but before 5 s does
+  nothing at all rather than clicking -- so a resting thumb does not advance
+  the text when it lifts, and a player can abort by letting go. Reaching it by
+  mistake costs nothing: Back returns to the game where it was, and the
+  release after it fires is swallowed.
+
+Rejected: three or more fingers (OEMs take them), edge swipes (the system's back
+and navigation gestures; Back is already the right click), volume keys (they
+control volume), a persistent notification or Quick Settings tile (clutter for
+one rarely used screen), and an entry in the game's own menus (game data, and
+every build must look the same). A controller combination is still worth adding
+for gamepad and Android TV users, who are the most likely to want controller
+settings; it is not implemented.
+
+Both scrolling screens set `fitsSystemWindows` on their `ScrollView`. The theme
+draws edge to edge and `targetSdk` 36 enforces it, so without it the content runs
+under the status and navigation bars -- in landscape the three-button bar sits on
+the right, where it swallowed the update switch. The `ScrollView` has no padding
+of its own, so the insets land there and the inner layout keeps its margin;
+`clipToPadding` is off so content still scrolls under the bars.
+
 
 ## Backlog
 
@@ -1079,26 +1366,97 @@ done — the git log is the record of what was done.
 
 ### Defects
 
+**With low latency off, Bluetooth audio drops out and plays in slow motion.**
+Measured on the Redmi Note 11 with AAC headphones (2026-11-28). With the
+launcher's default `--audio-low-latency 0`, music had a bump about every 100 ms
+and sounded slowed down, and it was milder on the speaker. AudioFlinger counted
+no underruns on the game's track, because the damage happens before AudioFlinger
+sees it. SDL's AAudio backend keeps 3 slots of 960 frames (20 ms), only 2 of them
+filled ahead (`SDL_aaudio.c`: `num_buffers = 3`, semaphore starting at 2). On the
+normal-latency path AAudio runs over a legacy `AudioTrack`
+(`AudioStreamLegacy`), whose server buffer AudioFlinger sizes to the sink. On
+A2DP that is 12298 frames (~256 ms), and it is drained in bursts of up to ~5500
+frames. A burst asks for more than SDL has ready, and `AAUDIO_dataCallback` pads
+the rest with silence. That silence is the bump, and since audio is delayed
+rather than dropped, the music drifts behind its own timeline, which is the slow
+motion.
+
+SDL's `Audio playback underflow` log line is compiled out (`#if 0` above
+`LOGI`). With it switched on in a local SDL build, 60 s of title music over
+Bluetooth, about 105 s of log including start-up:
+
+| `ons.cfg` | SDL underflows | Padded with silence | Track latency (AudioFlinger) |
+|---|---|---|---|
+| default (low latency off, 960-frame callbacks) | 2537, all through playback | ~2.4 M frames, about half of all output | 524 ms |
+| `audio-buffer=4096` | 4, at stream start only | 16k frames | 511 ms |
+| `audio-low-latency=1` | 12, at stream start only | 11.5k frames | 568 ms |
+
+Both settings fix it. A 4096-frame callback lets SDL stay ~170 ms ahead. With low
+latency requested, AudioFlinger denies the fast flag on A2DP (`createTrack_l():
+mismatch between requested flags (00000008) and output flags (00000004)`), and
+the fallback track is kept full and refilled steadily instead of in bursts.
+
+The ~0.5 s delay between an action and its sound over these headphones is not
+the engine's: the A2DP path alone is ~260–310 ms (`Threadloop write latency`),
+and Facebook's audio on the same headphones queued even more. Low latency
+cannot lower it on Bluetooth, since the fast track is refused there.
+
+**Low latency is back on by default.** The launcher no longer passes
+`--audio-low-latency 0`, so SDL's default applies. It fixed the dropouts on
+Bluetooth, and on the speaker it restores the fast track and about 100 ms less
+lead on Qualcomm devices (see *Audio uses low latency by default* under
+Performance).
+
+With the default, on the same Redmi and headphones (title music, SDL underflows
+logged as above):
+
+| Run | Output and track | Latency | SDL underflows |
+|---|---|---|---|
+| 6.5 min on the speaker | speaker, fast track | ~61 ms | 2, at stream open only |
+| 2 min speaker, then Bluetooth turned on mid-game | speaker fast → A2DP normal | 61 → ~567 ms | 5, all at the instant of the reroute (~100 ms once) |
+| 2.5 min on Bluetooth, then Bluetooth turned off | A2DP → speaker fast | ~567 → ~61 ms | 0 |
+
+Android reroutes the live AAudio stream itself when headphones connect or
+disconnect, and the default copes. The audio does not need reopening, and the
+Java layer does not need to watch `AudioDeviceCallback`. The only cost is one
+~100 ms gap at the moment of a reroute.
+
+The OnePlus Pad (MediaTek, Android 16) never had the bug. With the same AirPods
+and low latency off, 60 s over Bluetooth logged only 3 underflows, all at start-up.
+On the Pad the game's stream stays a fast track even on A2DP, where the Redmi's
+was refused one. The same speaker → Bluetooth → speaker run with the default
+logged 2 underflows (~40 ms) at stream open and at each reroute, and none during
+6.8 min of music. That also explains why the original Pad comparison heard no
+difference. Still open:
+
+- Measure the CPU and wake-up cost on the Redmi, with low latency on and off;
+  the Pad's figures were 9.2% of a core against 1.5–2.1%.
+- Try a second Bluetooth device or codec on a Qualcomm phone. Both runs used
+  the same AirPods (AAC).
+
+The alternative, a bigger SDL buffer by default on Android, fixes the dropouts
+without the CPU cost, but adds up to ~40–80 ms of lead on the speaker too.
+
 **Hardware video decode does not survive backgrounding.** Android hands out
 `MediaCodec` instances from a small global pool and reclaims them from apps in
-the background. The engine cannot survive that: it never releases the codec on
-pause, and it cannot rebuild a decoder mid-playback — looping only seeks the
-demuxer and deliberately keeps the codec alive (`Engine/Media/Demux.cpp`, "we
-don't need to flush codec buffers in that case"). Every call into the dead codec
-then returns `AVERROR_EXTERNAL`, which `Decoder::receiveAvailableFrames` treats
-as recoverable and reports as success, so `sendPacket`'s `EAGAIN` branch spins on
-it forever: black screen, ~140% CPU across two threads, ~15k log lines a second,
-no recovery short of a restart.
+the background. The engine never releases the codec on pause, and it cannot
+rebuild a decoder mid-playback: looping only seeks the demuxer and deliberately
+keeps the codec alive (`Engine/Media/Demux.cpp`, "we don't need to flush codec
+buffers in that case"). Hardware decode is off by default on Android
+(`--hwdecoder off` from the launcher), but an `ons.cfg` line can turn it on.
 
-Worked around by passing `--hwdecoder off`, so no `MediaCodec` is ever created.
-The real fix is to release the codec on background and rebuild it on resume,
-seeking back to the paused position — which needs three things the media layer
-does not have: decoder re-creation, seeking to an arbitrary timestamp (only
-seek-to-zero-for-loop exists), and re-syncing video against audio and subtitles.
+It used to hang the game: every call into the reclaimed codec returned
+`AVERROR_EXTERNAL`, which `Decoder::receiveAvailableFrames` reported as success,
+so `sendPacket`'s `EAGAIN` branch spun forever (black screen, ~140% CPU, ~15k log
+lines a second). A decoder now ends its stream after 16 decode errors in a row,
+or 2 s refusing input with nothing to drain, logging `Decoder for stream N failed
+...; ending the stream` -- so the video stops early and the script carries on.
+That holds for any decoder that stops working, not only `MediaCodec`.
 
-Independently, a decoder that fails should not be reported as success. Treating a
-fatal error as recoverable is what turns a dead codec into an unbounded spin, and
-would do the same for any other fatal decode error.
+Surviving the reclaim needs the codec released on background and rebuilt on
+resume, seeking back to the paused position: decoder re-creation, seeking to an
+arbitrary timestamp (only seek-to-zero-for-loop exists), and re-syncing video
+against audio and subtitles, none of which the media layer has.
 
 **One stale frame when a window resizes.** The resize is handled on the event,
 but a frame can already be in flight with the previous canvas, so entering a
@@ -1113,17 +1471,16 @@ then not reproduced across two deliberate attempts at 27 s and 70 s asleep. Same
 family as the resize bug: started before the display was ready.
 
 **Teardown overruns the join and aborts.** SDL parks the engine thread in
-`nativePause()` *before* `onDestroy` sends the quit, so `mSDLThread.join(1000)`
-in `SDLActivity` expires and the engine's shutdown — async queues, GPU release —
-runs on after the window is destroyed, aborting in `hwuiTask1` with `FORTIFY:
-pthread_mutex_lock called on a destroyed mutex`. Intermittent, and likelier the
-more there is to tear down. Not reachable via Back any more, still reachable by
-swiping the app from recents.
-
-**`CrashReport.isAbnormal()` misses `REASON_SIGNALED`.** A Java fatal that the
-platform then SIGKILLs is recorded as `reason=2 (SIGNALED) status=9` and never
-reported. Note a Back-triggered exit records as `reason=1 (EXIT_SELF)`, so
-crashes during a voluntary exit are invisible by design.
+`nativePause()`; `onDestroy` sends the quit, waits `mSDLThread.join(1000)`, and
+then `nativeQuit()` destroys SDL's activity and lifecycle mutexes and its
+lifecycle semaphore. An engine shutdown that outlives the join -- async queues,
+GPU release -- then locks one of them and aborts with `FORTIFY:
+pthread_mutex_lock called on a destroyed mutex`. `SDLActivity.onDestroy` now
+skips `nativeQuit()` while the thread is alive, since the process is ending
+anyway. Fixed by analysis, not yet observed fixed: on the OnePlus Pad ColorOS
+kills the process about 150 ms after `onDestroy`, before the join can expire, so
+the abort window is never reached there. Re-check on a device that lets the
+process run on, then remove this entry.
 
 **Half the foreground CPU goes on shaders the GPU never runs.** A `simpleperf`
 profile of the engine idling on the title screen, after the frame rate was
@@ -1210,12 +1567,6 @@ observation showed ~6 s between `did enter foreground` and `Swapchain rebuilt
 after resume`. The rebuild happens on the first flip after resume, and an idle
 screen has nothing to flip. Single observation, and worth re-measuring now that a
 failed swapchain reclaim is retried rather than abandoned.
-
-**Configuration paths with spaces are fixed.** A `key=value` entry now keeps
-the value through the end of its line, including spaces. Entries are parsed
-separately, so a missing value cannot consume the next setting, and unknown
-keys are ignored together with their values. A saved `root=` matching the
-launcher's `--root` no longer produces a redefinition warning.
 
 ### Performance
 
@@ -1449,14 +1800,15 @@ filtering is not the engine's, so this changes pixels. It breaks the invariant
 unless the result can be shown identical, and it almost certainly cannot.
 Recorded so nobody tries it without knowing.
 
-**Audio uses the normal-latency path by default on Android, saving ~7% of a
-core.** SDL 3.2's AAudio backend requests `LOW_LATENCY` unless the hint
+**Audio uses low latency by default; the normal-latency path would save ~7% of a
+core but drops out over Bluetooth.** SDL 3.2's AAudio backend requests `LOW_LATENCY` unless the hint
 `SDL_ANDROID_LOW_LATENCY_AUDIO` is `0` (`SDL_aaudio.c`), and the engine
 previously set no hint. It now reads `audio-low-latency` from the game config
 and sets the hint before `SDL_INIT_AUDIO`. When the entry is absent the hint is
-left at SDL's enabled default, so PC and Linux keep low latency; the Android
-launcher passes `--audio-low-latency 0` as its default, and an `ons.cfg` entry
-overrides it because command-line options are parsed first. The engine logs
+left at SDL's enabled default. The Android launcher used to pass
+`--audio-low-latency 0`; it no longer does (see the Bluetooth defect under
+Defects). An `ons.cfg` entry still sets it, and it would override a
+command-line value because command-line options are parsed first. The engine logs
 `Audio low-latency mode: on|off (<source>)` before `SDL_INIT_AUDIO`, so the
 effective mode is visible in `out.txt` and logcat. The option and its log line
 exist only in Android builds; other builds neither list nor accept
@@ -1503,11 +1855,12 @@ deep-buffer output (`AUDIO_OUTPUT_FLAG_DEEP_BUFFER`, 40 ms periods, ~147 ms
 hardware writes), which roughly doubles the lead. Which output a stream gets
 is the device's policy, not the engine's.
 
-**Kept, with a config switch.** The Android launcher passes `0`; hands-on
-comparison on the Pad found no perceptible difference, which matches the
-measurement there. Qualcomm devices like the Redmi pay about 120 ms of extra
-picture lead for the CPU saving; `audio-low-latency=1` in `ons.cfg` restores
-the fast track. The full fix is for the video clock to subtract the measured
+**Reverted to low latency, with a config switch.** The launcher passed `0` for a
+while: hands-on comparison on the Pad found no perceptible difference on the
+speaker, and Qualcomm devices like the Redmi paid about 120 ms of extra picture
+lead for the CPU saving. Then the normal-latency path turned out to drop out
+badly over Bluetooth (see Defects), so the launcher now leaves SDL's default on;
+`audio-low-latency=0` in `ons.cfg` still selects the normal path. The full fix is for the video clock to subtract the measured
 output latency, which the shim shows SDL can report with a small patch. That
 would remove the 120–140 ms lead on every device and leave the low-latency
 choice as a pure CPU and battery trade.
@@ -1524,6 +1877,14 @@ after; cluster frequencies and presented frames unchanged), because the
 governor already ran those cores slowly there. Heavier scenes are unmeasured.
 The display side is separate and already done: `ONSActivity.preferSixtyHertz`
 asks for a 60 Hz mode, and the Pad's panel runs at 60 Hz in game.
+
+**Linux would take the same timer slack change.** `ONScripter::initSDL` drops
+the engine thread's timer slack to 1 ns with `prctl(PR_SET_TIMERSLACK)`, but
+only under `DROID`. Desktop Linux has the same 50 µs default and the same
+`<sys/prctl.h>`, and the frame loop sleeps to an absolute deadline there too.
+Guard it with `DROID || LINUX` and move it out of the Android lifecycle block.
+The call must run on the thread that runs the frame loop, as slack is per
+thread. Unmeasured on Linux; nobody has a Linux build to hand.
 
 **Holding exactly 60 fps costs the tablet extra CPU.** The pacing change (pay
 back each frame's lateness) took the counter from 58–59 to a steady 60.0 fps.
@@ -1645,10 +2006,26 @@ via `getspsize` — but presets are shared with story text and `wrap_limit` /
 Scaling the image-based buttons is not feasible: hardcoded coordinates and baked
 PNG sizes with no spacing to absorb growth. That is the ceiling.
 
-**Autosave.** The engine snapshots state to RAM at every text page but writes to
-disk only on an explicit slot save, so a crash or an OS kill costs everything
-since the player's last manual save. More pressing on Android, where being killed
-while backgrounded is routine rather than exceptional.
+**Autosave.** The engine snapshots state to RAM at every text page but writes
+the game position to disk only on an explicit slot save, so a crash or an OS kill
+costs the story since the player's last manual save. More pressing on Android,
+where being killed while backgrounded is routine rather than exceptional. The
+global data -- settings, global variables, read text -- is now written whenever
+the app goes to the background (see *Where saves go*); the position is not. The
+same background hook could write an automatic slot, but which slot, and whether
+it may overwrite one, is the game's decision rather than the engine's.
+
+**Jump-to-line has a second route, untested on the systems that need it.** The
+backlog jumps to a line on a middle click, which touch delivers as a
+three-finger tap, and OnePlus and OPPO cancel every touch of three or more
+fingers (see *Touch input*). The three-finger tap stays -- it is what the script
+asks for, and every system that delivers three fingers should keep it, this one
+included -- and a two-finger long press in the backlog now sends the same middle
+click. Two fingers survive the OEM capture. Neither route has been exercised on
+a OnePlus or OPPO device since, and the two-finger press has not been exercised
+anywhere: `adb` cannot inject a second finger (see *Testing touch from the
+shell*). Adding the game to the system's Games app may also stop the capture,
+through `three_finger_prevent_game_new`; still untested.
 
 ### Device compatibility
 
@@ -1665,8 +2042,11 @@ by testing. Assume other such gaps exist.
 **Verify API 30 on a device that actually runs it.** The floor is now 30, but
 both test devices are Android 15/16, so what has been shown is that an
 API-30-targeted binary runs on modern Android -- not that it runs on Android 11.
-The `onBackPressed` path added for 30-32 cannot execute on either device either,
-since both take the 33+ dispatcher route. Needs an emulator image in that range.
+Back is the sharpest case: since 1.9 the gesture goes through AndroidX's
+`OnBackPressedDispatcher`, which uses `onBackPressed` below 33 and the platform
+dispatcher from 33, and the button or key goes through
+`ONSActivity.dispatchKeyEvent`. Only the 33+ routes have run. Needs an emulator
+image in that range.
 
 `sw600dp` selects the phone/tablet split, and it measures the **window**, not the
 device. In split screen the tablet resolves `sw534dp` -- the phone bucket -- and
@@ -1683,28 +2063,31 @@ Worth building a device matrix and working through it deliberately:
 - **Android version** — the floor is 11 (API 30) but only 15 and 16 have ever
   been run, so the whole 11 to 14 range is untested. The differences already
   biting us are at the edges of that range: `enableOnBackInvokedCallback`
-  changes how Back is delivered on 33+, so 30 to 32 take the `onBackPressed`
-  path no test device can reach, and 16 ignores manifest-declared fixed
-  orientation on large screens.
+  changes how Back is delivered on 33+, so 30 to 32 take a route no test
+  device can reach, and 16 ignores manifest-declared fixed orientation on
+  large screens.
 - **Form factor** — phone, tablet, foldable, TV. Touch-target sizing and
   orientation handling differ; a TV has no touch at all.
 - **ABI** — only arm64-v8a has ever been run. x86_64 builds but is untested.
 - **Density** — drives the touch-target work above; 400–420 dpi is all that has
   been measured.
 
-Two practical obstacles found while doing this. Some OEM builds suppress app
-logcat output entirely — ColorOS sets `ro.oplus.log.enable=false`, and without
-root neither `setprop log.tag.*` nor `run-as logcat` recovers it — so
-`--use-logfile` (writing `out.txt` / `err.txt` into the storage directory) is the
-only way to see engine output there. And game data must be present per device,
+Two practical obstacles found while doing this. App logcat output on ColorOS
+is unreliable. An earlier session found it suppressed entirely, with
+`ro.oplus.log.enable=false`; on 2026-10-23 the OnePlus Pad still reports that
+property as `false`, yet every session's engine and Java output reached logcat
+over adb. Where it is suppressed, `--use-logfile` writes `out.txt` / `err.txt`
+into the storage directory as well. And game data must be present per device,
 with `game.hash` matching the engine's `ONS_VERSION`, which is read from the
 shipped binary rather than the source tree.
 
 ### Infrastructure
 
-- CI (`.github/workflows/build.yml`) covers Windows and Linux only. There is no
-  Android build or smoke test, so Android regressions are caught by hand — which
-  is how a whole-GPU-vendor failure reached a merged PR.
+- CI (`.github/workflows/build.yml`) builds and tests Windows UCRT64 and macOS
+  (Apple Silicon and Intel), packages macOS apps, and runs native sanitizer/fuzz
+  tests and source hygiene on Linux. There is no Android build or smoke test,
+  so Android regressions are caught by hand — which is how a whole-GPU-vendor
+  failure reached a merged PR.
 - Unit tests exist (`Tests/CMakeLists.txt`,
   `Resources/Droid/test/GameStorageTest.java`), but no deterministic game-data
   regression corpus does, which limits confidence in renderer and media changes.
@@ -1715,6 +2098,15 @@ shipped binary rather than the source tree.
   large screens. `ONSActivity.onCreate` therefore sets orientation in code. The
   manifest attribute is still worth keeping: it stops a phone flashing portrait
   for a frame before that code runs.
+- `--sdl3-benchmark` never reaches its timed cases in the Windows build made
+  from MSYS2 packages: validation stops at `Shader pixel mismatch
+  (effectWarp.frag at 32,16 channel 0): native=40 CPU=104` and the run exits
+  before any timing. It fails identically on `master`, so it predates the
+  rendering work, but it means benchmark changes cannot be checked there.
+- Android glue lives inside shared engine files: about 760 lines behind
+  `DROID` guards across ten files. `Resources/Docs/AndroidArchitecture.md`
+  compares moving it behind a hooks interface or into the Android host, and
+  recommends the order to do it in. Undecided.
 - `Resources/Droid/gradle/gradle-daemon-jvm.properties` is untracked and
   undecided. Gradle generates it, and it pins JDK 25 with foojay download URLs,
   which would impose that toolchain on every contributor. Commit or gitignore.
@@ -1730,8 +2122,17 @@ reasoned about -- though the claim it rests on was measured rather than assumed:
 Behaviours never exercised, as opposed to the hardware axes above: incoming
 phone calls; recovery after Android kills the backgrounded process outright,
 which is now much rarer but still ends the session with no autosave to return
-to; and whether the three-finger swipes reach the intended engine state in every
-mode — they fire and are logged, which is all that has been confirmed.
+to. The gestures have been checked in a scene and in the backlog on the Pad and
+the Redmi (two-finger swipes toggling skip and auto, the scrollbar arrows paging,
+the three-finger tap opening the jump prompt on the Redmi), but not in every
+mode the script has. Back has been checked from the three-button bar and as a
+key; the edge-swipe gesture has not run on a build since 1.9 moved it to
+AndroidX.
+
+A decoder ending its stream after repeated failures has only been reasoned
+through: no codec has been made to fail on demand. Forcing `hwdecoder=on` and
+taking `MediaCodec` instances away while the game is backgrounded would
+exercise it.
 
 Split screen and floating windows *have* been exercised on the tablet, along
 with rotation and cold start against a sleeping display, and the canvas geometry

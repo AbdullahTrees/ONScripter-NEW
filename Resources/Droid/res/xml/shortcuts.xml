@@ -19,4 +19,18 @@
             android:targetClass="org.umineko_project.onscripter_ru.SetupActivity" />
     </shortcut>
 
+
+    <!-- The standard modern replacement for the menu key. Only reachable while
+         the game is not in front; in game the gesture does the same thing. -->
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.umineko_project.onscripter_ru"
+            android:targetClass="org.umineko_project.onscripter_ru.SettingsActivity" />
+    </shortcut>
+
 </shortcuts>
