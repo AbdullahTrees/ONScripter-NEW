@@ -128,6 +128,9 @@ jobs:
         run: |
           mkdir -p DerivedData/Release/windows-x86_64
           cp DerivedData/MinGW-x86_64/onscripter-new.exe DerivedData/Release/windows-x86_64/
+          # configure keeps the debug symbols, so the packaged copy is stripped
+          # here, the way the makefile's final target does: 39 MB down to 15.
+          strip -p --strip-all DerivedData/Release/windows-x86_64/onscripter-new.exe
           cp LICENSE LICENSE-BSD LICENSE-GPLv2 DerivedData/Release/windows-x86_64/
       - uses: actions/upload-artifact@v4
         with:
