@@ -32,7 +32,7 @@ Umineko Project installation.
 
 ## Why use ONScripter-NEW?
 
-- Continues to receive updates, bugfixes to ONScripter-RU and support. 
+- Continues to receive updates, bugfixes to ONScripter-RU and support.
 - Smoother animation and rain effects, especially on high-refresh displays.
 - Faster menus, text rendering, save/load operations, and scene composition.
 - Modern graphics through SDL3 (Vulkan on Windows/Android, Metal on macOS), with hardware-assisted video
@@ -127,7 +127,7 @@ Windows, macOS, and Android downloads arrived unchanged.
 
 ## Android controls
 
-There are no on-screen controls for touchscreen releases like Android. You can navigate through most of the game using touch alone, but some quality-of-life features may require the following gestures. 
+There are no on-screen controls for touchscreen releases like Android. You can navigate through most of the game using touch alone, but some quality-of-life features may require the following gestures.
 
 | Action | Gesture |
 | --- | --- |
@@ -143,7 +143,7 @@ There are no on-screen controls for touchscreen releases like Android. You can n
 
 **Note: If three-finger gestures do nothing**, your phone is taking those inputs before the
 game sees them. Some OEMs like OnePlus and OPPO use three or more fingers as a system-wide gesture
-for certain actions like screenshots, and it cannot be turned off for one app. Use the other gestures as a fallback instead. 
+for certain actions like screenshots, and it cannot be turned off for one app. Use the other gestures as a fallback instead.
 
 ## Saves and compatibility
 
@@ -161,7 +161,7 @@ languages, back up all profiles and copy your preferred profile's contents into
 `UminekoPS3ficationEn`. Separate profiles are not merged automatically.
 
 Desktop builds save locally. If an older ONScripter-RU installation saved to
-iCloud instead, pass `--enable-icloud` to keep using those saves. There are plans to deprecate this in future releases to maintain consistency.  
+iCloud instead, pass `--enable-icloud` to keep using those saves. There are plans to deprecate this in future releases to maintain consistency.
 
 This fork primarily tests and aims for perfect operation on Umineko Project's
 scripts. Games written for ONScripter and its compatible forks should also run,
