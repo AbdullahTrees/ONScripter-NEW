@@ -164,8 +164,10 @@ Desktop builds save locally. If an older ONScripter-RU installation saved to
 iCloud instead, pass `--enable-icloud` to keep using those saves. There are plans to deprecate this in future releases to maintain consistency.  
 
 This fork primarily tests and aims for perfect operation on Umineko Project's
-scripts. Games written for ONScripter and its compatible forks should also run: That is untested,
-though — please try other scripts that run on ONScripter-RU and let us know how it works. Umineko-specific behaviour is gated behind the game's own `;gameid`.
+scripts. Games written for ONScripter and its compatible forks should also run,
+since the Umineko-specific behaviour is gated behind the game's own `;gameid`.
+That is untested, though — please try other scripts that run on ONScripter-RU
+and let us know how it works.
 
 ## Building from source
 
