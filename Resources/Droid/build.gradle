@@ -38,8 +38,8 @@ android {
         applicationId = 'org.umineko_project.onscripter_ru'
         minSdk = 30
         targetSdk = 36
-        versionCode = 13
-        versionName = '1.11'
+        versionCode = 14
+        versionName = '1.12'
 
         // The update check asks this repository for its latest release. It is a
         // build field rather than a literal so a fork's builds never offer
