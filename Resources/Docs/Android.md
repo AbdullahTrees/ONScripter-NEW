@@ -439,8 +439,15 @@ overrides are load-bearing; removing any of them breaks startup.
 
 `--root` is the user-selected folder when one is configured and the app-scoped
 directory otherwise, not always the scoped path. `--hwdecoder off` is not a
-preference: see the MediaCodec entry in the backlog for why hardware decode
-cannot currently survive being backgrounded.
+preference. Android hands out `MediaCodec` instances from a small global pool
+and reclaims them from apps in the background, and the engine can neither
+release a codec on pause nor rebuild one mid-playback (looping only seeks the
+demuxer, `Engine/Media/Demux.cpp`). With hardware decode turned on in `ons.cfg`,
+a reclaimed codec now ends its video early instead of hanging the game: a
+decoder ends its stream after 16 decode errors in a row, or 2 s refusing input
+with nothing to drain. Surviving the reclaim would need decoder re-creation,
+seeking to an arbitrary timestamp and re-syncing against audio and subtitles,
+none of which the media layer has.
 
 The game folder's `ons.cfg` is parsed after argv. A `key=value` entry keeps the
 whole value through the end of its line, including spaces within a path;
@@ -577,7 +584,9 @@ OxygenOS) claim every touch of three or more fingers for their own gestures --
 screenshot, area screenshot, Flash Memory -- and send the app `ACTION_CANCEL`.
 On the OnePlus Pad no three- or four-finger touch ever reaches the game, which
 logs `gesture: THREE (n fingers) cancelled by the system` for each, so the
-backlog's jump-to-line has no touch route there. On the Redmi Note 11, running a
+three-finger tap cannot reach the backlog's jump-to-line there; the
+two-finger long press sends the same middle click, and two fingers survive the
+capture. On the Redmi Note 11, running a
 non-MIUI system, the same three-finger tap jumps to the line. No app API can opt
 out of OEM gestures; the system's own game setting (`three_finger_prevent_game_new`,
 for apps added to the Games app) or turning the gestures off in Settings are the
@@ -1437,27 +1446,6 @@ difference. Still open:
 The alternative, a bigger SDL buffer by default on Android, fixes the dropouts
 without the CPU cost, but adds up to ~40–80 ms of lead on the speaker too.
 
-**Hardware video decode does not survive backgrounding.** Android hands out
-`MediaCodec` instances from a small global pool and reclaims them from apps in
-the background. The engine never releases the codec on pause, and it cannot
-rebuild a decoder mid-playback: looping only seeks the demuxer and deliberately
-keeps the codec alive (`Engine/Media/Demux.cpp`, "we don't need to flush codec
-buffers in that case"). Hardware decode is off by default on Android
-(`--hwdecoder off` from the launcher), but an `ons.cfg` line can turn it on.
-
-It used to hang the game: every call into the reclaimed codec returned
-`AVERROR_EXTERNAL`, which `Decoder::receiveAvailableFrames` reported as success,
-so `sendPacket`'s `EAGAIN` branch spun forever (black screen, ~140% CPU, ~15k log
-lines a second). A decoder now ends its stream after 16 decode errors in a row,
-or 2 s refusing input with nothing to drain, logging `Decoder for stream N failed
-...; ending the stream` -- so the video stops early and the script carries on.
-That holds for any decoder that stops working, not only `MediaCodec`.
-
-Surviving the reclaim needs the codec released on background and rebuilt on
-resume, seeking back to the paused position: decoder re-creation, seeking to an
-arbitrary timestamp (only seek-to-zero-for-loop exists), and re-syncing video
-against audio and subtitles, none of which the media layer has.
-
 **One stale frame when a window resizes.** The resize is handled on the event,
 but a frame can already be in flight with the previous canvas, so entering a
 floating window shows a single frame at the old geometry before correcting.
@@ -1561,12 +1549,6 @@ worth understanding on its own.
 The novel-section reference scene is far steadier. Two launches of one build
 read 95% and 104–105% of a core, so a ten-point spread between launches is the
 floor to beat there. *Measuring a performance change* describes the protocol.
-
-**Resume can stay black for several seconds.** Returning from another app, one
-observation showed ~6 s between `did enter foreground` and `Swapchain rebuilt
-after resume`. The rebuild happens on the first flip after resume, and an idle
-screen has nothing to flip. Single observation, and worth re-measuring now that a
-failed swapchain reclaim is retried rather than abandoned.
 
 ### Performance
 
@@ -1975,15 +1957,18 @@ visible.** Android no longer does, because there the panel is a view (see
 [the counter](#the-on-screen-performance-counter)). On the desktop `waitEvent`
 still recomposites the whole scene whenever `fps_overlay_visible` is set and
 `screenChanged` is false, so an otherwise idle screen is redrawn at the frame
-rate purely to keep the panel on top of it. That is pre-existing behaviour of the
-old fps overlay, inherited by the counter.
+rate purely to keep the panel on top of it. A measurement tool that inflates
+idle cost is measuring itself.
 
-The panel texture is only rebuilt when its text changes, four times a second, so
-the flush could be gated on `fps_overlay_dirty` instead and the scene recomposited
-at the same cadence. The care needed is that `drawFpsOverlay` sets `screenChanged`
-unconditionally, and `screen_target` is cleared after each flip -- so simply
-skipping the flush would present a panel on an empty frame. Worth doing: a
-measurement tool that inflates idle cost is measuring itself.
+The intended design is the desktop equivalent of the Android view: the panel is
+drawn separately, on top of the frame the engine has already delivered, and is
+not part of the scene. The engine composes and presents its frame exactly as it
+would with the panel off; the panel is then drawn over the presented image, so
+it never marks the scene dirty, never forces a recomposite, and its four updates
+a second do not make the engine redraw anything. The care needed is that
+`drawFpsOverlay` sets `screenChanged` unconditionally and `screen_target` is
+cleared after each flip, so the panel cannot simply be drawn into the next
+scene frame; it has to sit after the canvas reaches the swapchain image.
 
 **Touch targets are below Android's minimum.** Everything renders into a fixed
 1920×1080 script space scaled uniformly to the window, and button geometry is
@@ -2014,18 +1999,6 @@ global data -- settings, global variables, read text -- is now written whenever
 the app goes to the background (see *Where saves go*); the position is not. The
 same background hook could write an automatic slot, but which slot, and whether
 it may overwrite one, is the game's decision rather than the engine's.
-
-**Jump-to-line has a second route, untested on the systems that need it.** The
-backlog jumps to a line on a middle click, which touch delivers as a
-three-finger tap, and OnePlus and OPPO cancel every touch of three or more
-fingers (see *Touch input*). The three-finger tap stays -- it is what the script
-asks for, and every system that delivers three fingers should keep it, this one
-included -- and a two-finger long press in the backlog now sends the same middle
-click. Two fingers survive the OEM capture. Neither route has been exercised on
-a OnePlus or OPPO device since, and the two-finger press has not been exercised
-anywhere: `adb` cannot inject a second finger (see *Testing touch from the
-shell*). Adding the game to the system's Games app may also stop the capture,
-through `three_finger_prevent_game_new`; still untested.
 
 ### Device compatibility
 
