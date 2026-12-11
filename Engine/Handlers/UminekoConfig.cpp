@@ -63,8 +63,8 @@ if %BtnRes = 375 relaunch
 if %BtnRes = 376 gosub *onsc_controls : mov %BtnRes,0
 if %BtnRes = 47 inc %msgwnd_type : mod %msgwnd_type,4 : gosub *settings_textbox : mov %BtnRes,0
 if %BtnRes = 48 add %msgwnd_type,3 : mod %msgwnd_type,4 : gosub *settings_textbox : mov %BtnRes,0
-if %BtnRes = 151 discord_presence 1 : operate_config u_write,"true","discord_presence" : operate_config u_save : gosub *onsc_d : mov %BtnRes,0
-if %BtnRes = 152 discord_presence 0 : operate_config u_write,"false","discord_presence" : operate_config u_save : gosub *onsc_d : mov %BtnRes,0
+if %BtnRes = 151 operate_config u_write,"true","discord_presence" : operate_config u_save : gosub *onsc_d : mov %BtnRes,0
+if %BtnRes = 152 operate_config u_write,"false","discord_presence" : operate_config u_save : gosub *onsc_d : mov %BtnRes,0
 return
 
 *onsc_t

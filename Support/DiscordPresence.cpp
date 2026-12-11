@@ -44,6 +44,10 @@ constexpr size_t MaxFramePayload   = 64 * 1024;
 constexpr uint32_t ServiceIntervalMs{250};
 constexpr uint32_t ReconnectIntervalMs{15000};
 constexpr uint32_t RefreshIntervalMs{30000};
+// Discord accepts about five activity changes per twenty seconds and drops the
+// rest, so a quick menu -> Message Browser left the card on the menu. Changes
+// are spaced this far apart instead, and the newest one waits for its turn.
+constexpr uint32_t MinSendIntervalMs{5000};
 
 uint64_t nowMilliseconds() {
 	using Clock = std::chrono::steady_clock;
@@ -158,9 +162,18 @@ void DiscordPresence::update(const Activity &activity) {
 #ifdef ONS_DISCORD_PRESENCE_SUPPORTED
 	if (!enabled)
 		return;
+	// Called on every button wait, including each click while reading; Discord
+	// only needs to hear when the card changes.
+	if (hasActivity && activity.details == currentActivity.details && activity.state == currentActivity.state &&
+	    activity.largeImage == currentActivity.largeImage && activity.largeText == currentActivity.largeText)
+		return;
 	currentActivity = activity;
 	hasActivity     = true;
-	sendActivity(&activity);
+	sendToLog(LogLevel::Info, "Discord Rich Presence: %s | %s\n", activity.details.c_str(), activity.state.c_str());
+	if (nowMilliseconds() >= nextSendMs)
+		sendActivity(&currentActivity);
+	else
+		activityPending = true; // service() sends the newest once the gap is over
 #else
 	(void)activity;
 #endif
@@ -197,7 +210,7 @@ void DiscordPresence::service() {
 			return;
 	}
 
-	if (connected && hasActivity && now >= nextRefreshMs)
+	if (connected && hasActivity && (activityPending ? now >= nextSendMs : now >= nextRefreshMs))
 		sendActivity(&currentActivity);
 #endif
 }
@@ -208,8 +221,9 @@ void DiscordPresence::shutdown() {
 		sendActivity(nullptr);
 	closeConnection();
 	applicationId.clear();
-	enabled     = false;
-	hasActivity = false;
+	enabled         = false;
+	hasActivity     = false;
+	activityPending = false;
 #endif
 }
 
@@ -511,6 +525,10 @@ void DiscordPresence::sendActivity(const Activity *activity) {
 		return;
 	}
 	nextRefreshMs = nowMilliseconds() + RefreshIntervalMs;
+	if (activity) {
+		nextSendMs      = nowMilliseconds() + MinSendIntervalMs;
+		activityPending = false;
+	}
 
 	uint32_t opcode = 0;
 	std::string response;
