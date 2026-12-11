@@ -100,7 +100,7 @@
             android:name=".ONSActivity"
             android:alwaysRetainTaskState="true"
             android:launchMode="singleTask"
-            android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|density|colorMode|mcc|mnc|touchscreen|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:screenOrientation="sensorLandscape"
             android:preferMinimalPostProcessing="true"
             android:exported="true">

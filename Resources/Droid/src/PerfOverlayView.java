@@ -1,6 +1,7 @@
 package org.umineko_project.onscripter_ru;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
@@ -49,16 +50,18 @@ final class PerfOverlayView extends View {
     private static final int COLOR_NEAR_BUDGET = 0xEBEBC83C;
     private static final int COLOR_OVER_BUDGET = 0xEBE65046;
 
-    private final Paint headlinePaint;
-    private final Paint bodyPaint;
-    private final Paint sectionPaint;
-    private final Paint positionPaint;
+    // Not final: applyMetrics rebuilds them when the density or font scale
+    // changes under a running game.
+    private Paint headlinePaint;
+    private Paint bodyPaint;
+    private Paint sectionPaint;
+    private Paint positionPaint;
     private final Paint fillPaint = new Paint();
 
-    private final float padding;
-    private final float rowGap;
-    private final float graphHeight;
-    private final float marginPx;
+    private float padding;
+    private float rowGap;
+    private float graphHeight;
+    private float marginPx;
 
     private final float[] frames = new float[HISTORY_SAMPLES];
     private final float[] target = new float[1];
@@ -76,6 +79,17 @@ final class PerfOverlayView extends View {
 
     PerfOverlayView(Context context) {
         super(context);
+        applyMetrics();
+
+        // A debug panel must never take a touch from the game beneath it.
+        setClickable(false);
+        setFocusable(false);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        setVisibility(GONE);
+    }
+
+    /** Text sizes and spacing, in sp and dp, for the current display metrics. */
+    private void applyMetrics() {
         headlinePaint = textPaint(sp(14));
         bodyPaint = textPaint(sp(11));
         sectionPaint = textPaint(sp(13));
@@ -85,12 +99,22 @@ final class PerfOverlayView extends View {
         rowGap = dp(6);
         graphHeight = dp(28);
         marginPx = dp(12);
+    }
 
-        // A debug panel must never take a touch from the game beneath it.
-        setClickable(false);
-        setFocusable(false);
-        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        setVisibility(GONE);
+    /*
+     * The activity handles density and font scale changes itself instead of
+     * being recreated, so the panel resizes here.
+     */
+    @Override
+    protected void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyMetrics();
+        if (getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ((ViewGroup.MarginLayoutParams) getLayoutParams())
+                    .setMargins((int) marginPx, (int) marginPx, 0, 0);
+        }
+        requestLayout();
+        invalidate();
     }
 
     /** Pinned to the top-left of the window, which on a letterboxed display is the band. */
