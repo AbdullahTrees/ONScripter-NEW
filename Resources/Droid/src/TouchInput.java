@@ -250,10 +250,11 @@ final class TouchInput {
 
     private final SurfaceMapper mapper;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final int touchSlop;
-    private final int swipeThreshold;
-    private final float tapDrift;
-    private final float holdEdge;
+    // Not final: setMetrics refreshes them when the display density changes.
+    private int touchSlop;
+    private int swipeThreshold;
+    private float tapDrift;
+    private float holdEdge;
 
     private State state = State.IDLE;
     private int touchDeviceId;
@@ -365,12 +366,21 @@ final class TouchInput {
 
     TouchInput(ViewConfiguration config, float density, SurfaceMapper mapper) {
         this.mapper = mapper;
-        this.touchSlop = config.getScaledTouchSlop();
+        setMetrics(config, density);
+    }
+
+    /**
+     * Sets the thresholds that depend on the display density. Called again
+     * when the density changes under a running game (Settings > Display size),
+     * which the activity handles itself rather than being recreated.
+     */
+    void setMetrics(ViewConfiguration config, float density) {
+        touchSlop = config.getScaledTouchSlop();
         // Deliberately larger than the tap slop: several fingers drift more than
         // one, and a swipe should not fire while the user is still deciding.
-        this.swipeThreshold = config.getScaledTouchSlop() * 6;
-        this.tapDrift = TAP_DRIFT_DP * density;
-        this.holdEdge = HOLD_EDGE_DP * density;
+        swipeThreshold = config.getScaledTouchSlop() * 6;
+        tapDrift = TAP_DRIFT_DP * density;
+        holdEdge = HOLD_EDGE_DP * density;
     }
 
     /**

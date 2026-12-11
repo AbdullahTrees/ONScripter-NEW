@@ -2,6 +2,7 @@ package org.umineko_project.onscripter_ru;
 
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -234,6 +235,22 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /*
+     * The manifest declares every configuration change this activity can see,
+     * so none of them recreates it. A recreated activity cannot be resumed:
+     * SDL's onCreate finds the earlier instance and ends the process, closing
+     * the game with whatever was unsaved. What depends on the density is
+     * refreshed here instead.
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (touchInput != null) {
+            touchInput.setMetrics(ViewConfiguration.get(this),
+                    getResources().getDisplayMetrics().density);
+        }
     }
 
     @Override
