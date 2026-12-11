@@ -8,13 +8,17 @@
  *
  *  1. Config additions  -- extendUminekoConfig, the engine's injected menu.
  *  2. Screens           -- which stock label each menu waits under.
+ *  3. Story position    -- the variables and aliases the script keeps.
  */
 
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
+
+class ScriptHandler;
 
 // --- 1. Config additions ----------------------------------------------------
 
@@ -58,3 +62,17 @@ const char *uminekoScreenTag(UminekoScreen screen);
 // also opens from the game menu mid-episode, so it leaves the story as it was.
 bool uminekoScreenEndsStory(UminekoScreen screen);
 
+// --- 3. Story position --------------------------------------------------------
+
+// Whether the loaded script has the names section 3 reads. Callers check once
+// and, if not, show only what the engine itself can see.
+bool uminekoScriptRecognised(ScriptHandler &script);
+
+struct UminekoStory {
+	int episode{-1};          // 1-8 across both arcs, or -1 when unknown
+	std::string episodeTitle; // "Episode 3: Banquet of the Golden Witch", translated
+	std::string chapter;      // "Prologue", "Arrival at Niijima Airport", translated
+	std::string chapterNumber; // "7", "OP", "TEA", "URA", as the script numbers it
+};
+// Read only, from the running script; any part it cannot find is left empty.
+UminekoStory uminekoStoryPosition(ScriptHandler &script);

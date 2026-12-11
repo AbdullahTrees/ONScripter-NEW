@@ -143,6 +143,9 @@ struct PerfOverlayState {
 	std::string sectionLabel;
 	uchar3 sectionColor{0xff, 0xff, 0xff};
 	uint64_t sectionSeenNanos{0};
+	// Where the script is: the label it is running, which any script has, led
+	// by the episode and chapter numbers when the stock Umineko script says so.
+	std::string positionLine;
 
 	uint64_t lastSlowSampleNanos{0};
 	uint64_t lastProcessCpuNanos{0};
@@ -865,6 +868,28 @@ void ONScripter::updateFpsCounter(double averageFrameMs, double lastFrameMs) {
 	              perfFormatKb(static_cast<int64_t>(perfOverlay.pooledKb)).c_str());
 	perfOverlay.bodyLines[3] = buffer;
 
+	{
+		std::string position;
+		const UminekoStory story = uminekoStoryPosition(script_h);
+		if (story.episode > 0)
+			position = "EP " + std::to_string(story.episode);
+		if (!story.chapterNumber.empty())
+			position += (position.empty() ? "CH " : "  CH ") + story.chapterNumber;
+		const char *current    = script_h.getCurrent(); // null until the script starts
+		const LabelInfo *label = current ? script_h.getLabelByAddress(current) : nullptr;
+		if (label && label->name) {
+			if (!position.empty())
+				position += "  ";
+			position += '*';
+			position += label->name;
+		}
+		// The panel is sized for the widest numbers row; a long label is cut.
+		constexpr size_t PositionChars = 44;
+		if (position.size() > PositionChars)
+			position.resize(PositionChars);
+		perfOverlay.positionLine = std::move(position);
+	}
+
 	fps_overlay_dirty = true;
 
 #if defined(DROID)
@@ -874,6 +899,7 @@ void ONScripter::updateFpsCounter(double averageFrameMs, double lastFrameMs) {
 		std::vector<std::string> lines{fps_overlay_text};
 		lines.insert(lines.end(), perfOverlay.bodyLines.begin(), perfOverlay.bodyLines.end());
 		lines.push_back(perfOverlay.sectionLabel);
+		lines.push_back(perfOverlay.positionLine);
 		const uint32_t sectionColor = (static_cast<uint32_t>(perfOverlay.sectionColor.x) << 16) |
 		                              (static_cast<uint32_t>(perfOverlay.sectionColor.y) << 8) |
 		                              static_cast<uint32_t>(perfOverlay.sectionColor.z);
@@ -972,8 +998,9 @@ void ONScripter::drawFpsOverlay() {
 
 	const uint16_t overlayWidth  = detailed ? 500 : 170;
 	const uint16_t sectionY = static_cast<uint16_t>(bodyY + PERF_BODY_LINES * bodyStep + sectionGap);
+	const uint16_t positionY = static_cast<uint16_t>(sectionY + sectionSize + 6);
 	const uint16_t overlayHeight =
-	    detailed ? static_cast<uint16_t>(sectionY + sectionSize + 10) : 44;
+	    detailed ? static_cast<uint16_t>(positionY + bodySize + 10) : 44;
 	constexpr float overlayX = 16.0f;
 	constexpr float overlayY = 16.0f;
 
@@ -1101,6 +1128,12 @@ void ONScripter::drawFpsOverlay() {
 				const uchar3 previous = style.color;
 				style.color           = perfOverlay.sectionColor;
 				drawLine(perfOverlay.sectionLabel, sectionY, sectionSize);
+				style.color = previous;
+			}
+			if (!perfOverlay.positionLine.empty()) {
+				const uchar3 previous = style.color;
+				style.color           = {0xb0, 0xb0, 0xb0};
+				drawLine(perfOverlay.positionLine, positionY, bodySize);
 				style.color = previous;
 			}
 		}

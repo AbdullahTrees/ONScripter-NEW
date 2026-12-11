@@ -7,6 +7,7 @@
  */
 
 #include "Engine/Handlers/UminekoConfig.hpp"
+#include "Engine/Handlers/Script.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -291,3 +292,114 @@ bool uminekoScreenEndsStory(UminekoScreen screen) {
 	       screen == UminekoScreen::FileCheck;
 }
 
+// --- 3. Story position --------------------------------------------------------
+
+namespace {
+
+// umi_hdr.txt: numalias scenario_Number (the episode, 1-8 across both arcs).
+// The parser may have folded its case, so both spellings are tried.
+constexpr const char *EpisodeVariable[]{"scenario_number", "scenario_Number"};
+// stralias scenario_episode_N: "Episode 3{n}Banquet of the Golden Witch{n}Prologue".
+constexpr const char *EpisodeTitleAlias = "scenario_episode_";
+// $name_chapter_save: "1_op", "1_07", "1_tea", "1_ura", set at every chapter.
+constexpr const char *ChapterIdVariable = "name_chapter_save";
+// $chapter_title: set only by *new_chapter, so the prologues never set it.
+constexpr const char *ChapterTitleVariable = "chapter_title";
+// A label every stock script has; with the two above, proof enough.
+constexpr const char *TitleLabel = "b_title_button_loop";
+
+bool findNum(ScriptHandler &script, const char *alias, int &value) {
+	int no = 0;
+	if (!script.findNumAlias(alias, &no))
+		return false;
+	value = script.getVariableData(no).num;
+	return true;
+}
+
+std::string readStr(ScriptHandler &script, const char *alias) {
+	int no = 0;
+	if (!script.findNumAlias(alias, &no))
+		return {};
+	const char *str = script.getVariableData(no).str;
+	return str ? str : "";
+}
+
+std::string alias(ScriptHandler &script, const std::string &name) {
+	std::string text;
+	return script.findStrAlias(name.c_str(), &text) ? text : std::string();
+}
+
+// The lines of a "{n}"-separated alias.
+std::vector<std::string> lines(const std::string &text) {
+	std::vector<std::string> out;
+	size_t from = 0;
+	while (true) {
+		const auto at = text.find("{n}", from);
+		out.push_back(text.substr(from, at == std::string::npos ? std::string::npos : at - from));
+		if (at == std::string::npos)
+			break;
+		from = at + 3;
+	}
+	return out;
+}
+
+// "3_07" -> "7", "3_op" -> "OP", "3_tea" -> "TEA": the chapter as the
+// script numbers it, for the performance panel.
+std::string chapterNumber(ScriptHandler &script) {
+	const std::string id = readStr(script, ChapterIdVariable);
+	if (id.size() < 3 || id[1] != '_' || id[0] < '1' || id[0] > '8')
+		return {};
+	std::string part = id.substr(2);
+	if (part.find_first_not_of("0123456789") == std::string::npos && part.size() <= 3)
+		return std::to_string(std::stoi(part));
+	std::transform(part.begin(), part.end(), part.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+	return part;
+}
+
+std::string chapterName(ScriptHandler &script) {
+	// "1_op" -> scenario_1_op, "1_07" -> scenario_1_7, "1_tea" -> the third line
+	// of scenario_tea_1 ("Episode 1{n}Legend of the Golden Witch{n}Tea Party").
+	const std::string id = readStr(script, ChapterIdVariable);
+	if (id.size() > 2 && id[1] == '_' && id[0] >= '1' && id[0] <= '8') {
+		const std::string episode(1, id[0]);
+		const std::string part = id.substr(2);
+		if (part == "tea" || part == "ura") {
+			const auto parts = lines(alias(script, "scenario_" + part + "_" + episode));
+			if (parts.size() >= 3)
+				return parts.back();
+		} else if (part == "op") {
+			if (auto name = alias(script, "scenario_" + episode + "_op"); !name.empty())
+				return name;
+		} else if (part.size() <= 3 && part.find_first_not_of("0123456789") == std::string::npos) {
+			if (auto name = alias(script, "scenario_" + episode + "_" + std::to_string(std::stoi(part))); !name.empty())
+				return name;
+		}
+	}
+	return readStr(script, ChapterTitleVariable);
+}
+
+} // namespace
+
+bool uminekoScriptRecognised(ScriptHandler &script) {
+	int episode = 0;
+	return (findNum(script, EpisodeVariable[0], episode) || findNum(script, EpisodeVariable[1], episode)) &&
+	       !alias(script, std::string(EpisodeTitleAlias) + "1").empty() && script.hasLabel(TitleLabel);
+}
+
+UminekoStory uminekoStoryPosition(ScriptHandler &script) {
+	UminekoStory story;
+	int episode = -1;
+	if (!findNum(script, EpisodeVariable[0], episode))
+		findNum(script, EpisodeVariable[1], episode);
+	if (episode >= 1 && episode <= 8) {
+		story.episode = episode;
+		const auto parts = lines(alias(script, EpisodeTitleAlias + std::to_string(episode)));
+		if (parts.size() >= 2)
+			story.episodeTitle = parts[0] + ": " + parts[1];
+		else
+			story.episodeTitle = "Episode " + std::to_string(episode);
+	}
+	story.chapter       = chapterName(script);
+	story.chapterNumber = chapterNumber(script);
+	return story;
+}
