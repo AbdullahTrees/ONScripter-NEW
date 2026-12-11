@@ -654,9 +654,20 @@ bool FileIO::setStorageDir(bool force_userdir) {
 	else
 		storageCloudDir[0] = '\0';
 #elif defined(LINUX)
-	// On Linux (and similar *nixen) save to ~/.appname/
+	// On Linux (and similar *nixen) data belongs under $XDG_DATA_HOME, which
+	// defaults to ~/.local/share. ~/.appname/ is what earlier builds used, so it
+	// is kept wherever it already exists rather than leaving saves behind.
 	const char *home = getHomeDir();
-	std::snprintf(storageDir, PATH_MAX, "%s.%s%c", home, applicationName, DELIMITER);
+	const std::string legacyDir = std::string(home) + '.' + applicationName + DELIMITER;
+	const char *dataHome        = std::getenv("XDG_DATA_HOME");
+	std::string dir;
+	if (accessFile(legacyDir, FileType::Directory))
+		dir = legacyDir;
+	else if (dataHome && dataHome[0] == '/') // the spec says to ignore a relative path
+		dir = std::string(dataHome) + DELIMITER + applicationName + DELIMITER;
+	else
+		dir = std::string(home) + ".local" + DELIMITER + "share" + DELIMITER + applicationName + DELIMITER;
+	copystr(storageDir, dir.c_str(), PATH_MAX);
 #elif defined(IOS) || defined(DROID)
 	// On iOS and drod store in SaveData folder inside the data directory
 	const char *launch = getLaunchDir();

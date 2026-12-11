@@ -20,6 +20,7 @@
 #include "Support/FileIO.hpp"
 #include "Support/SDLCompat.hpp"
 
+#include <cerrno>
 #include <charconv>
 #include <cstring>
 #include <stdexcept>
@@ -1030,8 +1031,11 @@ void ONScripter::lookupSavePath() {
 	script_h.save_path = new char[PATH_MAX];
 	std::snprintf(script_h.save_path, PATH_MAX, "%s%s%c", storage, gameid, DELIMITER);
 
-	if (!FileIO::makeDir(script_h.save_path)) {
-		ons.errorAndExit("Could not create save directory!");
+	// Recursive: the storage directory above it is not created at startup.
+	if (!FileIO::makeDir(script_h.save_path, nullptr, true)) {
+		const int error         = errno;
+		const std::string where = std::string(script_h.save_path) + "\n" + std::strerror(error);
+		ons.errorAndExit("Could not create save directory!", where.c_str());
 	}
 }
 
