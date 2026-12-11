@@ -3418,6 +3418,7 @@ int ONScripter::btnwaitCommand() {
 	const LabelInfo *waitLabel = script_h.getLabelByAddress(script_h.getCurrent());
 	button_wait_active = true;
 	button_wait_screen = uminekoScreenForLabel(waitLabel ? waitLabel->name : nullptr);
+	noteDiscordPresenceScreen(button_wait_screen, waitLabel ? waitLabel->name : nullptr);
 
 	if (script_h.isName("btnwait2")) {
 	} else if (script_h.isName("btnwait")) {

@@ -69,8 +69,10 @@ const int DEFAULT_AUDIO_RATE = 48000;
 const int DEFAULT_AUDIOBUF   = 2048;
 const int DEFAULT_FPS        = 30;
 
-static constexpr const char *RONDO_WM_TITLE   = "Umineko no Naku Koro ni: ~Rondo of the Witch and Reasoning~";
-static constexpr const char *DEFAULT_WM_TITLE = RONDO_WM_TITLE;
+// Shown before the script's own caption command runs, and for a game that
+// issues none. Umineko Project's scripts set their own caption, so naming a
+// particular game here would only mislabel every other one.
+static constexpr const char *DEFAULT_WM_TITLE = "ONScripter-NEW";
 
 const int ONS_MIX_CHANNELS = 50;
 
@@ -305,7 +307,6 @@ public:
 	int pastLogCommand();
 	int pastLabelCommand();
 	int operateConfigCommand();
-	int discordPresenceCommand();
 	int nearestJumpableLogEntryIndexCommand();
 	int nosmartquotesCommand();
 	int moreramCommand();
@@ -746,10 +747,32 @@ protected:
 	void advanceGameState(uint64_t ns);
 	void constantRefresh();
 
+	// --- Discord Rich Presence (Engine/Core/Discord.cpp) ---
 	void initDiscordPresence();
 	void setDiscordPresenceEnabled(bool enabled);
 	void updateDiscordPresence();
 	void serviceDiscordPresence();
+	void shutdownDiscordPresence();
+	// The Config toggle saves its choice with operate_config; the engine acts on
+	// that write rather than on a command of its own.
+	void discordPresenceSettingWritten(const std::string &value);
+	// Called as a button wait starts, with the stock screen it belongs to.
+	void noteDiscordPresenceScreen(UminekoScreen screen, const char *label);
+
+private:
+	bool uminekoPresenceKnowsScript();
+	bool discordPresenceUserEnabled{true};
+	std::string discordPresenceApplicationId;
+	// Where the player last was, as the stock script's waits show it. Kept past
+	// the wait (unlike button_wait_screen), since the card should not blank
+	// between two clicks.
+	UminekoScreen discordScreen{UminekoScreen::None};
+	bool discordInStory{false};
+	bool discordNovelWait{false}; // the last wait was the script's novel click-wait
+	bool discordWaitSeen{false};
+	int uminekoPresenceChecked{0}; // 0 unchecked, 1 stock Umineko script, -1 not
+	std::set<std::string> discordUnknownLabels;
+	// --- end Discord Rich Presence ---
 
 private:
 	enum {
@@ -802,8 +825,6 @@ private:
 	RenderImage *fps_overlay_gpu{nullptr};
 	std::string fps_overlay_text;
 	double displayed_fps{0.0};
-	bool discordPresenceUserEnabled{true};
-	std::string discordPresenceApplicationId;
 
 	void UpdateAnimPosXY(AnimationInfo *animp) {
 		animp->pos.x = animp->orig_pos.x + (animp->type == SPRITE_LSP2 ? 0 : animp->image_position_offset.x);

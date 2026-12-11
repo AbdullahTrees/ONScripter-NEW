@@ -857,6 +857,7 @@ SOURCES=(
 	'Engine/Core/CommandLine.cpp'
   'Engine/Core/Command.cpp'
   'Engine/Core/CommandExt.cpp'
+  'Engine/Core/Discord.cpp'
   'Engine/Core/Effect.cpp'
   'Engine/Core/EffectBreakup.cpp'
   'Engine/Core/EffectTrig.cpp'

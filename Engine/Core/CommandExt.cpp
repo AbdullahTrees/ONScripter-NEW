@@ -2067,6 +2067,10 @@ int ONScripter::operateConfigCommand() {
 		std::string propertyName(translate(script_h.readStr()));
 		//sendToLog(LogLevel::Error, "Attempting to modify property %s with value %s\n",propertyName.c_str(),propertyValue.c_str());
 		map[propertyName] = propertyValue;
+		// The engine's Config toggle stores Discord Rich Presence here; acting
+		// on the write is what turns it on or off, with no command of its own.
+		if (&map == &user_cfg_options && propertyName == "discord_presence")
+			discordPresenceSettingWritten(propertyValue);
 	} else if (op == "unset") {
 		auto it = map.find(translate(script_h.readStr()));
 		if (it != map.end())

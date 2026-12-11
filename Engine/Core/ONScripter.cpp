@@ -17,7 +17,6 @@
 #include "Engine/Layers/Media.hpp"
 #include "Resources/Support/Resources.hpp"
 #include "Resources/Support/Version.hpp"
-#include "Support/DiscordPresence.hpp"
 #include "Support/FileIO.hpp"
 #include "Support/SDLCompat.hpp"
 
@@ -62,12 +61,6 @@ int audioConfigNumber(const std::string &value, const char *option, int minimum,
 	          option, value.c_str(), minimum, maximum);
 	return fallback;
 }
-
-#ifdef ONS_DISCORD_PRESENCE_SUPPORTED
-bool configValueDisablesDiscordPresence(const std::string &value) {
-	return value == "false" || value == "0" || value == "off" || value == "no";
-}
-#endif
 
 constexpr int SaveLoadOverlayFrameMs = 83;
 constexpr int SaveLoadFadeMs         = 260;
@@ -188,7 +181,6 @@ static std::unordered_map<HashedString, CommandFunc> func_lut{
     {"past_label2", &ONScripter::pastLabelCommand},
     {"past_label", &ONScripter::pastLabelCommand},
     {"operate_config", &ONScripter::operateConfigCommand},
-    {"discord_presence", &ONScripter::discordPresenceCommand},
     {"no_smart_quotes", &ONScripter::nosmartquotesCommand},
     {"nearest_log", &ONScripter::nearestJumpableLogEntryIndexCommand},
     {"moreram", &ONScripter::moreramCommand},
@@ -1226,98 +1218,8 @@ int ONScripter::ownInit() {
 	return 0;
 }
 
-void ONScripter::initDiscordPresence() {
-#ifdef ONS_DISCORD_PRESENCE_SUPPORTED
-	discordPresenceApplicationId.clear();
-	discordPresenceUserEnabled = true;
-
-	if (ons_cfg_options.contains("disable-discord-rich-presence"))
-		return;
-
-	auto userOpt = user_cfg_options.find("discord_presence");
-	if (userOpt != user_cfg_options.end() && configValueDisablesDiscordPresence(userOpt->second))
-		discordPresenceUserEnabled = false;
-
-	std::string applicationId;
-	auto opt = ons_cfg_options.find("discord-app-id");
-	if (opt != ons_cfg_options.end())
-		applicationId = opt->second;
-	else if (const char *envAppId = onsSDLGetEnv("ONS_DISCORD_APP_ID"))
-		applicationId = envAppId;
-#ifdef ONS_DISCORD_APP_ID
-	if (applicationId.empty())
-		applicationId = ONS_DISCORD_APP_ID;
-#endif
-
-	if (applicationId.empty())
-		return;
-
-	discordPresenceApplicationId = applicationId;
-	if (discordPresenceUserEnabled)
-		setDiscordPresenceEnabled(true);
-#endif
-}
-
-void ONScripter::setDiscordPresenceEnabled(bool enabled) {
-#ifdef ONS_DISCORD_PRESENCE_SUPPORTED
-	discordPresenceUserEnabled = enabled;
-
-	if (!enabled) {
-		discordPresence.shutdown();
-		return;
-	}
-
-	if (ons_cfg_options.contains("disable-discord-rich-presence") || discordPresenceApplicationId.empty())
-		return;
-
-	if (!discordPresence.isEnabled())
-		discordPresence.start(discordPresenceApplicationId);
-	updateDiscordPresence();
-#else
-	(void)enabled;
-#endif
-}
-
-int ONScripter::discordPresenceCommand() {
-	setDiscordPresenceEnabled(script_h.readInt() != 0);
-	return RET_CONTINUE;
-}
-
-void ONScripter::updateDiscordPresence() {
-#ifdef ONS_DISCORD_PRESENCE_SUPPORTED
-	if (!discordPresenceUserEnabled || !discordPresence.isEnabled())
-		return;
-
-	DiscordPresence::Activity activity;
-	activity.largeImage = "https://raw.githubusercontent.com/AbdullahTrees/ONScripter-NEW/master/Resources/Bundle/Images.xcassets/AppIcon-mac.appiconset/512x512.png";
-	activity.largeText  = "Umineko Project";
-
-	// The subtitle between the tildes, in whatever language the script set the
-	// caption in. Matching the English titles left every translation stuck on
-	// "Starting up": the Russian caption is "~Рондо ведьмы и рассудка~".
-	const char *title = wm_title_string && wm_title_string[0] ? wm_title_string : DEFAULT_WM_TITLE;
-	const char *open  = std::strchr(title, '~');
-	const char *close = open ? std::strchr(open + 1, '~') : nullptr;
-	if (close && close > open + 1)
-		activity.state.assign(open, close + 1);
-	else
-		activity.state = "~Starting up~";
-
-	discordPresence.update(activity);
-#endif
-}
-
-void ONScripter::serviceDiscordPresence() {
-#ifdef ONS_DISCORD_PRESENCE_SUPPORTED
-	if (!discordPresenceUserEnabled)
-		return;
-
-	discordPresence.service();
-#endif
-}
-
 int ONScripter::ownDeinit() {
-	discordPresence.shutdown();
+	shutdownDiscordPresence();
 
 	reset();
 
