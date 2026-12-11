@@ -117,6 +117,32 @@ void DynamicPropertyController::addCustomProperty(void *_ptr, bool _is_abs, int 
 		customProperties[std::make_pair(_ptr, _property)].push_back(cp);
 }
 
+/**
+ * The part of a scroll still to go that stays within the scrollable.
+ *
+ * A scroll is clamped to its range only as it is applied, so the target of an
+ * unfinished scroll can lie past the end. Carried into the next scroll
+ * unchecked, that overshoot grew with every wheel tick sent into the end --
+ * a two-finger drag or a fling sends dozens -- and a scroll back the other way
+ * first had to use it all up: the text stuck at the end, then started late and
+ * weaker. The position is the clamped one, so trimming the target to the range
+ * leaves every scroll inside it exactly as it was.
+ */
+static double reachableScroll(AnimationInfo *ai, bool vertical, double remaining) {
+	double position, range;
+	if (vertical) {
+		int maxH = ai->scrollableInfo.isSpecialScrollable ? ai->scrollableInfo.totalHeight : ai->pos.h;
+		position = ai->scrollable.y;
+		range    = maxH - ai->scrollable.h;
+	} else {
+		position = ai->scrollable.x;
+		range    = ai->pos.w - ai->scrollable.w;
+	}
+	if (range <= 0)
+		return 0;
+	return std::clamp(position + remaining, 0.0, range) - position;
+}
+
 void DynamicPropertyController::addSpriteProperty(AnimationInfo *_ai, int _sprite_number, bool _is_lsp2, bool _is_abs, int _property, int _value, int _duration, int _motion_equation, bool _is_override) {
 
 	if (_is_override) {
@@ -124,9 +150,13 @@ void DynamicPropertyController::addSpriteProperty(AnimationInfo *_ai, int _sprit
 		if (!sps.empty()) {
 			DynamicSpriteProperty existing = sps.front();
 			existing.apply();
-			if (!_is_abs)
-				_value += existing.getRemainingValue(); //implicit double to int
-			sps.clear();                                //e.g. halfway through a 0->100 prop we override with a +100, new prop will be 50->150
+			if (!_is_abs) {
+				double remaining = existing.getRemainingValue();
+				if (_property == SPRITE_PROPERTY_SCROLLABLE_Y || _property == SPRITE_PROPERTY_SCROLLABLE_X)
+					remaining = reachableScroll(_ai, _property == SPRITE_PROPERTY_SCROLLABLE_Y, remaining);
+				_value += remaining; //implicit double to int
+			}
+			sps.clear(); //e.g. halfway through a 0->100 prop we override with a +100, new prop will be 50->150
 		}
 	}
 	// Note: Strictly not conforming to PS3. 0 duration properties are meant to stack and execute when they reach the head of the queue.

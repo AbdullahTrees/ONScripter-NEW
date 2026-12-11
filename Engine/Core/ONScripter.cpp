@@ -3028,6 +3028,9 @@ void ONScripter::disableGetButtonFlag() {
 	getmclick_flag    = false;
 	getskipoff_flag   = false;
 	getmouseover_flag = false;
+
+	button_wait_active = false;
+	button_wait_screen = UminekoScreen::None;
 	getmouseover_min = getmouseover_max = 0;
 	btnarea_flag                        = false;
 	btnarea_pos                         = 0;

@@ -2,7 +2,6 @@ package org.umineko_project.onscripter_ru;
 
 import android.os.Handler;
 import android.os.Looper;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
@@ -35,14 +34,18 @@ import org.libsdl.app.SDLActivity;
  * mouse buttons therefore does nothing at all, however well-formed they are.
  * SDL_MOUSEMOTION sits outside that #if and is handled on every platform.
  *
- * So this class drives both paths deliberately:
+ * So this class drives three paths deliberately:
  *
- *   - Buttons go through onNativeTouch, as a count of simultaneous fingers.
- *     The engine decides which button a touch means by grouping finger events
- *     itself: the first sets the id to 1, and any further event within
- *     MAX_TOUCH_TAP_TIMESPAN (80 ms) increments it, giving left, right and
- *     middle. Whatever id SDL supplies is overwritten, so a right-click is two
- *     finger-ups in quick succession rather than a particular id.
+ *   - A tap goes through onNativeTouch as one finger, because where it lands
+ *     decides what it presses.
+ *
+ *   - Everything else that is not a position is an action: Back, the menu,
+ *     jump to line, paging, skip and auto go through nativeAction, which the
+ *     engine runs exactly as it runs a controller button bound to the same
+ *     action. These used to be impersonations -- a right-click was two fake
+ *     finger-ups inside the engine's 80 ms grouping window, skip was a held
+ *     Alt+S -- and each depended on an engine detail that was never meant as
+ *     an interface.
  *
  *   - Scrolling goes through onNativeMouse as ACTION_SCROLL, which SDL turns
  *     into a real SDL_MOUSEWHEEL. The engine's wheel case had to be compiled on
@@ -71,11 +74,19 @@ final class TouchInput {
     // ACTION_SCROLL into SDL_MOUSEWHEEL with the x/y axes as the wheel deltas.
     private static final int SDL_ACTION_SCROLL = MotionEvent.ACTION_SCROLL;
 
-    // Simultaneous fingers the engine must see to read a button. Its grouping
-    // window is 80 ms, so these are emitted back to back.
+    // A tap is still a real one-finger touch, because where it lands decides
+    // what it presses. Everything else is an action (see nativeAction).
     private static final int FINGERS_LEFT = 1;
-    private static final int FINGERS_RIGHT = 2;
-    private static final int FINGERS_MIDDLE = 3;
+
+    // Mirrors InputAction in Engine/Core/InputAction.hpp. The values cross JNI
+    // as plain ints; that enum only ever appends.
+    private static final int ACTION_BACK = 2;
+    private static final int ACTION_MENU = 3;
+    private static final int ACTION_JUMP_TO_LINE = 4;
+    private static final int ACTION_PAGE_UP = 10;
+    private static final int ACTION_PAGE_DOWN = 11;
+    private static final int ACTION_SKIP = 12;
+    private static final int ACTION_AUTO = 13;
 
     /**
      * Held still for this long with one finger opens the app's settings.
@@ -159,7 +170,7 @@ final class TouchInput {
     private static final float ARROW_DOWN_Y_MIN = 0.670f;
     private static final float ARROW_DOWN_Y_MAX = 0.880f;
 
-    // Mirrors ONScripter::InputContext. All six bits, so the log line a gesture
+    // Mirrors ONScripter::InputContext. All seven bits, so the log line a gesture
     // writes names the screen it fired on; keeping the mirror complete is also
     // what stops the next gate being written against a bit that does not exist.
     private static final int CONTEXT_NOVEL = 1 << 0;
@@ -168,6 +179,7 @@ final class TouchInput {
     private static final int CONTEXT_MENU = 1 << 3;
     private static final int CONTEXT_TEXT = 1 << 4;
     private static final int CONTEXT_BUSY = 1 << 5;
+    private static final int CONTEXT_SETTINGS = 1 << 6;
 
     /** Held this long on an arrow before it starts repeating. */
     private static final long PAGE_REPEAT_DELAY_MS = 450;
@@ -254,6 +266,8 @@ final class TouchInput {
     private int pageDirection;
     /** Cleared if the engine turns out not to carry the scrollbar query. */
     private static boolean queryAvailable = true;
+    /** Cleared if the engine turns out not to carry nativeAction. */
+    private static boolean actionAvailable = true;
     /** Pixels per second still to be spent on the glide; positive is downward. */
     private float flingVelocity;
     /**
@@ -277,8 +291,6 @@ final class TouchInput {
     private boolean horizontal;
     /** Fingers down at the last pointer-down, for the log. */
     private int fingers;
-    /** Whether startX/startY have been set by a real touch yet. */
-    private boolean hasPoint;
 
     private final Runnable longPress = () -> {
         if (state != State.ONE_PENDING) {
@@ -299,7 +311,7 @@ final class TouchInput {
         }
         if ((gestureContext & CONTEXT_BACKLOG) != 0) {
             Diag.i(C, "gesture: two-finger long press -> jump to line" + ctxSuffix(gestureContext));
-            click(FINGERS_MIDDLE, startX, startY);
+            actionAt(ACTION_JUMP_TO_LINE, startX, startY);
         }
         state = State.SPENT;
     };
@@ -450,10 +462,8 @@ final class TouchInput {
         // A Back press arriving mid-gesture would otherwise interleave with it.
         cancel();
 
-        float x = hasPoint ? startX : mapper.surfaceWidth() / 2f;
-        float y = hasPoint ? startY : mapper.surfaceHeight() / 2f;
-        Diag.i(C, "system back -> right click");
-        click(FINGERS_RIGHT, x, y);
+        Diag.i(C, "system back -> back");
+        action(ACTION_BACK);
         return true;
     }
 
@@ -466,7 +476,6 @@ final class TouchInput {
         state = State.ONE_PENDING;
         startX = x;
         startY = y;
-        hasPoint = true;
         startTime = event.getEventTime();
         multiMoved = false;
         singleScrolled = false;
@@ -522,7 +531,6 @@ final class TouchInput {
         float[] centre = centroid(event);
         startX = centre[0];
         startY = centre[1];
-        hasPoint = true;
         startTime = event.getEventTime();
         lastScrollY = centre[1];
         multiMoved = false;
@@ -608,15 +616,15 @@ final class TouchInput {
             float[] centre = centroid(event);
             swipe(centre[0] - startX);
         } else if (state == State.TWO && !multiMoved && held < TAP_MS) {
-            Diag.i(C, "gesture: two-finger tap -> right click" + ctxSuffix(gestureContext));
-            click(FINGERS_RIGHT, startX, startY);
+            Diag.i(C, "gesture: two-finger tap -> menu" + ctxSuffix(gestureContext));
+            action(ACTION_MENU);
         } else if (state == State.THREE && !multiMoved && held < TAP_MS
                 && (gestureContext & CONTEXT_BACKLOG) != 0) {
             // The backlog wants a middle click, which jumps the story to the line
             // under the finger -- its own help text says as much. Elsewhere a
             // three-finger tap does nothing: skip has the two-finger swipe.
             Diag.i(C, "gesture: three-finger tap -> jump to line" + ctxSuffix(gestureContext));
-            click(FINGERS_MIDDLE, startX, startY);
+            actionAt(ACTION_JUMP_TO_LINE, startX, startY);
         } else if (state == State.TWO && multiMoved) {
             startFling(event);
         } else if (state == State.THREE) {
@@ -773,6 +781,9 @@ final class TouchInput {
         if ((context & CONTEXT_BUSY) != 0) {
             names.append(" busy");
         }
+        if ((context & CONTEXT_SETTINGS) != 0) {
+            names.append(" settings");
+        }
         return " [ctx" + (names.length() == 0 ? " none" : names) + "]";
     }
 
@@ -871,7 +882,7 @@ final class TouchInput {
      * press that lands here outside the backlog reaches an engine that ignores it.
      */
     private void sendPage(int direction) {
-        key(direction > 0 ? KeyEvent.KEYCODE_PAGE_UP : KeyEvent.KEYCODE_PAGE_DOWN, false);
+        action(direction > 0 ? ACTION_PAGE_UP : ACTION_PAGE_DOWN);
     }
 
 
@@ -885,8 +896,8 @@ final class TouchInput {
      * drag down already opens the backlog, and the Tab its swipe down sent means
      * "jump to the next chapter" in this script's click-wait.
      *
-     * Skip is Alt+S rather than ONS_SCANCODE_SKIP, a synthetic value above
-     * SDL_NUM_SCANCODES that no keyboard can produce; the engine accepts both.
+     * Both are actions: the engine runs the same skip and auto a key or a
+     * controller button runs, without this class pretending to hold Alt+S.
      */
     private void swipe(float dx) {
         if (Math.abs(dx) < swipeThreshold) {
@@ -904,10 +915,10 @@ final class TouchInput {
         }
         if (dx > 0) {
             Diag.i(C, "gesture: two-finger swipe right -> skip" + ctxSuffix(gestureContext));
-            key(KeyEvent.KEYCODE_S, true);
+            action(ACTION_SKIP);
         } else {
             Diag.i(C, "gesture: two-finger swipe left -> auto" + ctxSuffix(gestureContext));
-            key(KeyEvent.KEYCODE_A, false);
+            action(ACTION_AUTO);
         }
     }
 
@@ -917,9 +928,7 @@ final class TouchInput {
      * A click is `fingers` simultaneous touches down and up at the same spot,
      * preceded by a motion so the engine knows what is under the cursor.
      *
-     * The releases are what carry the button: the engine only acts on a
-     * right-click for a finger-up, and its grouping counts the events that
-     * arrive inside one 80 ms window.
+     * The release is what carries the button: the engine acts on the finger-up.
      */
     /**
      * Hand the gesture to the host.
@@ -961,16 +970,36 @@ final class TouchInput {
         SDLActivity.onNativeMouse(0, SDL_ACTION_SCROLL, 0f, ticks, false);
     }
 
-    private void key(int keyCode, boolean withAlt) {
-        if (withAlt) {
-            SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_ALT_LEFT);
+    /**
+     * Asks the engine for an action: a press, then a release, as a key would
+     * send. The engine runs it through the same route a controller button
+     * bound to it takes, so a gesture never has to impersonate a key or a
+     * group of fingers.
+     */
+    private void action(int action) {
+        if (!actionAvailable) {
+            return;
         }
-        SDLActivity.onNativeKeyDown(keyCode);
-        SDLActivity.onNativeKeyUp(keyCode);
-        if (withAlt) {
-            SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ALT_LEFT);
+        try {
+            nativeAction(action, true);
+            nativeAction(action, false);
+        } catch (UnsatisfiedLinkError e) {
+            Diag.w(C, "engine has no action entry point; gestures other than taps disabled", e);
+            actionAvailable = false;
         }
     }
+
+    /**
+     * An action that acts on what is under the finger: the pointer moves there
+     * first, so the engine hovers the line or button, then the action follows.
+     * Both travel through SDL's queue, in that order.
+     */
+    private void actionAt(int action, float x, float y) {
+        motion(x, y);
+        action(action);
+    }
+
+    private static native void nativeAction(int action, boolean down);
 
     // --- helpers ------------------------------------------------------------
 

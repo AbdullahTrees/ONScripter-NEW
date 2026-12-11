@@ -24,7 +24,7 @@ import android.widget.RelativeLayout;
  * The engine keeps the sampling, the classification and the formatting; this
  * class only draws what nativePerfText and nativePerfFrames hand it. Layout
  * mirrors the engine panel in Event.cpp: headline, frame graph, four body rows,
- * then the section label in its colour.
+ * then the section label in its colour and the script position under it.
  *
  * There is no switch on this side. While the counter is off nativePerfText
  * returns null and the view stays gone, polling slowly in case the engine turns
@@ -52,6 +52,7 @@ final class PerfOverlayView extends View {
     private final Paint headlinePaint;
     private final Paint bodyPaint;
     private final Paint sectionPaint;
+    private final Paint positionPaint;
     private final Paint fillPaint = new Paint();
 
     private final float padding;
@@ -78,6 +79,8 @@ final class PerfOverlayView extends View {
         headlinePaint = textPaint(sp(14));
         bodyPaint = textPaint(sp(11));
         sectionPaint = textPaint(sp(13));
+        positionPaint = textPaint(sp(11));
+        positionPaint.setColor(0xFFB0B0B0);
         padding = dp(8);
         rowGap = dp(6);
         graphHeight = dp(28);
@@ -162,6 +165,7 @@ final class PerfOverlayView extends View {
                 + graphHeight + rowGap
                 + BODY_ROWS * lineHeight(bodyPaint) + rowGap
                 + lineHeight(sectionPaint)
+                + lineHeight(bodyPaint)
                 + padding;
         setMeasuredDimension(resolveSize((int) Math.ceil(width), widthMeasureSpec),
                 resolveSize((int) Math.ceil(height), heightMeasureSpec));
@@ -179,7 +183,8 @@ final class PerfOverlayView extends View {
         for (int i = 1; i <= BODY_ROWS; i++) {
             y = drawRow(canvas, i, bodyPaint, y);
         }
-        drawRow(canvas, BODY_ROWS + 1, sectionPaint, y + rowGap);
+        y = drawRow(canvas, BODY_ROWS + 1, sectionPaint, y + rowGap);
+        drawRow(canvas, BODY_ROWS + 2, positionPaint, y);
     }
 
     /** Draws lines[index], if the engine sent one, and returns the y below it. */

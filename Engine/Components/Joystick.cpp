@@ -16,7 +16,10 @@
 #include <array>
 #include <unordered_map>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -56,35 +59,37 @@ const std::array<uint8_t, 16> JOYGUID[TotalControllers]{
     {{0x78, 0x69, 0x6E, 0x70, 0x75, 0x74, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
     {{0x03, 0x00, 0x00, 0x00, 0x5E, 0x04, 0x00, 0x00, 0x8E, 0x02, 0x00, 0x00, 0x00, 0x00, 0x78, 0x01}}};
 
-// Base mapping for a generic DS3+ gamepad
-const std::array<SDL_Scancode, 22> KEYMAP{
+// Base mapping for a generic DS3+ gamepad, by the DS3's own button names.
+// START used to be Tab, which the script reads as "jump to the next chapter";
+// it is the menu now, as it is on the SDL gamepad path.
+const std::array<InputAction, 22> KEYMAP{
     {
-        SDL_SCANCODE_H,       /* TRIANGLE */
-        SDL_SCANCODE_RETURN,  /* CIRCLE   */
-        SDL_SCANCODE_ESCAPE,  /* CROSS    */
-        SDL_SCANCODE_Z,       /* SQUARE   */
-        SDL_SCANCODE_A,       /* L1       */
-        ONS_SCANCODE_SKIP,    /* R1       */
-        SDL_SCANCODE_DOWN,    /* DOWN     */
-        SDL_SCANCODE_LEFT,    /* LEFT     */
-        SDL_SCANCODE_UP,      /* UP       */
-        SDL_SCANCODE_RIGHT,   /* RIGHT    */
-        ONS_SCANCODE_MUTE,    /* SELECT   */
-        SDL_SCANCODE_TAB,     /* START    */
-        ONS_SCANCODE_SCREEN,  /* HOME     */
-        SDL_SCANCODE_UNKNOWN, /* L2       */
-        SDL_SCANCODE_UNKNOWN, /* R2       */
-        SDL_SCANCODE_UNKNOWN, /* L3       */
-        SDL_SCANCODE_UNKNOWN, /* R3       */
-        SDL_SCANCODE_UNKNOWN, /* EXTRA    */
+        InputAction::Backlog,    /* TRIANGLE */
+        InputAction::Advance,    /* CIRCLE   */
+        InputAction::Back,       /* CROSS    */
+        InputAction::Menu,       /* SQUARE   */
+        InputAction::Auto,       /* L1       */
+        InputAction::Skip,       /* R1       */
+        InputAction::Down,       /* DOWN     */
+        InputAction::Left,       /* LEFT     */
+        InputAction::Up,         /* UP       */
+        InputAction::Right,      /* RIGHT    */
+        InputAction::Mute,       /* SELECT   */
+        InputAction::Menu,       /* START    */
+        InputAction::Screenshot, /* HOME     */
+        InputAction::None,       /* L2       */
+        InputAction::None,       /* R2       */
+        InputAction::None,       /* L3       */
+        InputAction::None,       /* R3       */
+        InputAction::None,       /* EXTRA    */
         /* HAT MAPPING */
-        SDL_SCANCODE_DOWN, /* DOWN     */
-        SDL_SCANCODE_LEFT, /* LEFT     */
-        SDL_SCANCODE_UP,   /* UP       */
-        SDL_SCANCODE_RIGHT /* RIGHT    */
+        InputAction::Down,  /* DOWN     */
+        InputAction::Left,  /* LEFT     */
+        InputAction::Up,    /* UP       */
+        InputAction::Right, /* RIGHT    */
     }};
 
-const std::array<SDL_Scancode, 4> axisMap{
+const std::array<InputAction, 4> axisMap{
     {
         KEYMAP[7], /* AL-LEFT  */
         KEYMAP[9], /* AL-RIGHT */
@@ -130,6 +135,24 @@ std::array<uint8_t, 16> normalizedGuid(SDL_Joystick *joy) {
 	return guid;
 }
 
+// The direction of a stick from both of its axes, as an axisMap index, or -1
+// when centred. A held direction stays until its own axis falls back below
+// the release threshold, however the other axis wobbles; a new direction
+// needs the press threshold and wins only on its dominant axis.
+int stickDirection(const std::array<int, 2> &xy, int previousAxis) {
+	if (previousAxis >= 0) {
+		int value = xy[previousAxis / 2];
+		if ((previousAxis % 2 ? value : -value) >= StickReleaseThreshold)
+			return previousAxis;
+	}
+	int x = std::abs(xy[0]), y = std::abs(xy[1]);
+	if (y >= x && y >= StickPressThreshold)
+		return 2 + (xy[1] > 0 ? 1 : 0);
+	if (x > y && x >= StickPressThreshold)
+		return xy[0] > 0 ? 1 : 0;
+	return -1;
+}
+
 int thumbstickAxis(uint8_t physicalAxis, int value, int previousAxis) {
 	if (physicalAxis > 1)
 		return -1;
@@ -154,7 +177,7 @@ void logGuid(const std::array<uint8_t, 16> &guid) {
 
 } // namespace
 
-const std::pair<std::array<uint8_t, 16>, std::unordered_map<uint8_t, SDL_Scancode>> joyMap[]{
+const std::pair<std::array<uint8_t, 16>, std::unordered_map<uint8_t, InputAction>> joyMap[]{
     {// PLAYSTATION(R)3 Controller (OS X, Windows MotioninJoy DirectInput)
      JOYGUID[JoyId::DualShock3],
      {
@@ -778,6 +801,27 @@ bool JoystickController::openDevice(SDL_JoystickID deviceId) {
 		gamepads[id] = gamepad;
 		joystick[id] = Info{joy, guid, -1, -1, -1, -1, true};
 
+		// Say which bound buttons this pad does not have: those actions are
+		// simply unreachable on it until the player binds them elsewhere.
+		// Nothing is remapped automatically -- a missing button never fires.
+		std::string missing;
+		for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++) {
+			auto button = static_cast<SDL_GamepadButton>(b);
+			if (SDL_GamepadHasButton(gamepad, button))
+				continue;
+			auto action = transGamepadButton(static_cast<uint8_t>(b), id);
+			if (action == InputAction::None)
+				continue;
+			if (!missing.empty())
+				missing += ", ";
+			missing += SDL_GetGamepadStringForButton(button);
+			missing += " (";
+			missing += inputActionName(action);
+			missing += ")";
+		}
+		if (!missing.empty())
+			sendToLog(LogLevel::Info, "Gamepad(%d) has no %s; those actions are unbound on it\n", id, missing.c_str());
+
 		SDL_Haptic *hapt = SDL_HapticOpenFromJoystick(joy);
 		if (hapt) {
 			haptic[id] = hapt;
@@ -985,35 +1029,73 @@ bool JoystickController::isGamepadActive(SDL_JoystickID id) const {
 }
 
 void JoystickController::provideCustomMapping(const char *mapping) {
-	std::stringstream userMapping(mapping);
+	// Two spellings. The original is a comma-separated list of raw button
+	// numbers, one per KEYMAP slot, in KEYMAP order; an ons.cfg written for
+	// ONScripter-RU still says that. The named one binds SDL gamepad buttons to
+	// actions, "a:advance,start:menu,x:none", and is what the Android settings
+	// screen writes. A digit or a minus sign up front means the original.
+	int first = mapping[0];
+	if ((first >= '0' && first <= '9') || first == '-') {
+		std::stringstream userMapping(mapping);
 
-	for (size_t i = 0; !userMapping.eof() && i < KEYMAP.size(); i++) {
-		if (userMapping.peek() == ',')
-			userMapping.get();
+		for (size_t i = 0; !userMapping.eof() && i < KEYMAP.size(); i++) {
+			if (userMapping.peek() == ',')
+				userMapping.get();
 
-		int c = userMapping.peek();
-		if ((c < '0' || c > '9') && c != '-') {
-			ons.errorAndExit("Invalid gamepad mapping provided");
-			return; //dummy
+			int c = userMapping.peek();
+			if ((c < '0' || c > '9') && c != '-') {
+				ons.errorAndExit("Invalid gamepad mapping provided");
+				return; //dummy
+			}
+
+			userMapping >> c;
+			if (c >= 0)
+				customMapping[c] = KEYMAP[i];
 		}
 
-		userMapping >> c;
-		if (c >= 0)
-			customMapping[c] = KEYMAP[i];
+		usingCustomMapping = true;
+		return;
 	}
 
-	usingCustomMapping = true;
+#if ONS_USE_SDL3
+	std::string_view rest(mapping);
+	while (!rest.empty()) {
+		auto comma = rest.find(',');
+		auto entry = rest.substr(0, comma);
+		rest       = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+		if (entry.empty())
+			continue;
+
+		auto colon = entry.find(':');
+		if (colon == std::string_view::npos) {
+			sendToLog(LogLevel::Error, "pad-map: ignoring \"%.*s\", expected button:action\n",
+			          static_cast<int>(entry.size()), entry.data());
+			continue;
+		}
+		std::string buttonName(entry.substr(0, colon));
+		auto action = inputActionFromName(entry.substr(colon + 1));
+		auto button = SDL_GetGamepadButtonFromString(buttonName.c_str());
+		if (button == SDL_GAMEPAD_BUTTON_INVALID || action == InputAction::Count) {
+			sendToLog(LogLevel::Error, "pad-map: ignoring \"%.*s\", unknown button or action\n",
+			          static_cast<int>(entry.size()), entry.data());
+			continue;
+		}
+		gamepadMapping[static_cast<uint8_t>(button)] = action;
+	}
+#else
+	sendToLog(LogLevel::Error, "pad-map: named bindings need the SDL3 gamepad API\n");
+#endif
 }
 
-SDL_Scancode JoystickController::transButton(uint8_t button, SDL_JoystickID id) {
+InputAction JoystickController::transButton(uint8_t button, SDL_JoystickID id) {
 	if (isGamepadActive(id))
-		return SDL_SCANCODE_UNKNOWN;
+		return InputAction::None;
 
 	auto joy = joystick.find(id);
 	if (joy == joystick.end() || joy->second.handler == nullptr) {
 		if (ons.debug_level > 0)
 			sendToLog(LogLevel::Info, "This joystick was not used\n");
-		return SDL_SCANCODE_UNKNOWN;
+		return InputAction::None;
 	}
 	auto &info = joy->second;
 
@@ -1022,13 +1104,13 @@ SDL_Scancode JoystickController::transButton(uint8_t button, SDL_JoystickID id) 
 
 	if (usingCustomMapping) {
 		auto r = customMapping.find(button);
-		return r != customMapping.end() ? r->second : SDL_SCANCODE_UNKNOWN;
+		return r != customMapping.end() ? r->second : InputAction::None;
 	}
 
 	for (auto &transPair : joyMap) {
 		if (transPair.first == info.guid) {
 			auto r = transPair.second.find(button);
-			return r != transPair.second.end() ? r->second : SDL_SCANCODE_UNKNOWN;
+			return r != transPair.second.end() ? r->second : InputAction::None;
 		}
 	}
 
@@ -1040,18 +1122,18 @@ SDL_Scancode JoystickController::transButton(uint8_t button, SDL_JoystickID id) 
 	if (r != joyMap[0].second.end())
 		return r->second;
 
-	return SDL_SCANCODE_UNKNOWN;
+	return InputAction::None;
 }
 
-SDL_Scancode JoystickController::transHat(uint8_t button, SDL_JoystickID id) {
+InputAction JoystickController::transHat(uint8_t button, SDL_JoystickID id) {
 	if (isGamepadActive(id))
-		return SDL_SCANCODE_UNKNOWN;
+		return InputAction::None;
 
 	auto joy = joystick.find(id);
 	if (joy == joystick.end() || joy->second.handler == nullptr) {
 		if (ons.debug_level > 0)
 			sendToLog(LogLevel::Info, "This joystick was not used\n");
-		return SDL_SCANCODE_UNKNOWN;
+		return InputAction::None;
 	}
 
 	int k = -1;
@@ -1079,7 +1161,7 @@ SDL_Scancode JoystickController::transHat(uint8_t button, SDL_JoystickID id) {
 		sendToLog(LogLevel::Info, "Gamepad event, hat move: %d\n", k);
 
 	if (k < 0) {
-		return SDL_SCANCODE_UNKNOWN;
+		return InputAction::None;
 	}
 
 	if (usingCustomMapping) {
@@ -1092,123 +1174,143 @@ SDL_Scancode JoystickController::transHat(uint8_t button, SDL_JoystickID id) {
 }
 
 #if ONS_USE_SDL3
-SDL_Scancode JoystickController::transGamepadButton(uint8_t button, SDL_JoystickID id) {
+InputAction JoystickController::transGamepadButton(uint8_t button, SDL_JoystickID id) {
 	if (!isGamepadActive(id))
-		return SDL_SCANCODE_UNKNOWN;
+		return InputAction::None;
 
 	if (ons.debug_level > 0)
 		sendToLog(LogLevel::Info, "SDL gamepad event, button: %d\n", button);
 
 	if (usingCustomMapping) {
 		auto r = customMapping.find(button);
-		return r != customMapping.end() ? r->second : SDL_SCANCODE_UNKNOWN;
+		return r != customMapping.end() ? r->second : InputAction::None;
 	}
 
+	auto bound = gamepadMapping.find(button);
+	if (bound != gamepadMapping.end())
+		return bound->second;
+
+	// Positional, as SDL names them: south is A on an Xbox pad, cross on a
+	// PlayStation one and B on a Nintendo one.
 	switch (static_cast<SDL_GamepadButton>(button)) {
 		case SDL_GAMEPAD_BUTTON_SOUTH:
-			return SDL_SCANCODE_RETURN;
+			return InputAction::Advance;
 		case SDL_GAMEPAD_BUTTON_EAST:
-			return SDL_SCANCODE_ESCAPE;
+			return InputAction::Back;
 		case SDL_GAMEPAD_BUTTON_WEST:
-			return SDL_SCANCODE_Z;
+			// This was Z, which opened the menu while reading and jumped to a
+			// line in the backlog. Start and east already open the menu, so the
+			// jump is the half worth keeping.
+			return InputAction::JumpToLine;
 		case SDL_GAMEPAD_BUTTON_NORTH:
-			return SDL_SCANCODE_H;
+		case SDL_GAMEPAD_BUTTON_TOUCHPAD:
+			return InputAction::Backlog;
 		case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-			// Automode must go through the same path as the keyboard 'a' key:
-			// the script toggles its auto state off this scancode via the engine
-			// 'a' handler, and a custom out-of-range scancode never reaches it.
-			return SDL_SCANCODE_A;
+			return InputAction::Auto;
 		case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-			return ONS_SCANCODE_SKIP;
+			return InputAction::Skip;
 		case SDL_GAMEPAD_BUTTON_BACK:
 		case SDL_GAMEPAD_BUTTON_MISC1:
-			return ONS_SCANCODE_MUTE;
+			return InputAction::Mute;
 		case SDL_GAMEPAD_BUTTON_START:
-			return SDL_SCANCODE_Z;
-		case SDL_GAMEPAD_BUTTON_TOUCHPAD:
-			return SDL_SCANCODE_H;
+			return InputAction::Menu;
 		case SDL_GAMEPAD_BUTTON_GUIDE:
-			return ONS_SCANCODE_SCREEN;
+			return InputAction::Screenshot;
 		case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
-			return SDL_SCANCODE_DOWN;
+			return InputAction::Down;
 		case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
-			return SDL_SCANCODE_LEFT;
+			return InputAction::Left;
 		case SDL_GAMEPAD_BUTTON_DPAD_UP:
-			return SDL_SCANCODE_UP;
+			return InputAction::Up;
 		case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
-			return SDL_SCANCODE_RIGHT;
+			return InputAction::Right;
 		default:
-			return SDL_SCANCODE_UNKNOWN;
+			return InputAction::None;
 	}
 }
 
-SDL_Event JoystickController::transGamepadAxis(SDL_GamepadAxisEvent &axisEvent) {
-	SDL_Event eventbase{};
-	onsKeyboardScancode(eventbase.key) = SDL_SCANCODE_UNKNOWN;
+bool JoystickController::pointerStick(float &x, float &y) const {
+	constexpr float DeadZone = 8000, Full = 32767;
+	for (auto &[id, info] : joystick) {
+		if (!isGamepadActive(id))
+			continue;
+		float sx = info.rightStick[0], sy = info.rightStick[1];
+		float length = std::sqrt(sx * sx + sy * sy);
+		if (length <= DeadZone)
+			continue;
+		// Rescaled past the dead zone, so movement starts from nothing.
+		float scale = std::min(1.0f, (length - DeadZone) / (Full - DeadZone)) / length;
+		x = sx * scale;
+		y = sy * scale;
+		return true;
+	}
+	return false;
+}
+
+PadInput JoystickController::transGamepadAxis(SDL_GamepadAxisEvent &axisEvent) {
+	PadInput input;
 
 	auto joy = joystick.find(axisEvent.which);
 	if (joy == joystick.end() || joy->second.handler == nullptr) {
 		if (ons.debug_level > 0)
 			sendToLog(LogLevel::Info, "This gamepad was not used\n");
-		return eventbase;
+		return input;
 	}
 	auto &info = joy->second;
 
+	// Judged from both axes of the stick. Judging each axis alone, a stick
+	// held up was let go by the first small wobble of X near the centre, so
+	// holding it moved once instead of repeating.
 	int *previousAxis{nullptr};
-	int axis{-1};
+	std::array<int, 2> *stick{nullptr};
 	switch (static_cast<SDL_GamepadAxis>(axisEvent.axis)) {
 		case SDL_GAMEPAD_AXIS_LEFTX:
-			previousAxis = &info.prevLeftStickAxis;
-			axis = thumbstickAxis(0, axisEvent.value, *previousAxis);
-			break;
 		case SDL_GAMEPAD_AXIS_LEFTY:
 			previousAxis = &info.prevLeftStickAxis;
-			axis = thumbstickAxis(1, axisEvent.value, *previousAxis);
+			stick        = &info.leftStick;
 			break;
 		case SDL_GAMEPAD_AXIS_RIGHTX:
-			previousAxis = &info.prevRightStickAxis;
-			axis = thumbstickAxis(0, axisEvent.value, *previousAxis);
-			break;
 		case SDL_GAMEPAD_AXIS_RIGHTY:
 			previousAxis = &info.prevRightStickAxis;
-			axis = thumbstickAxis(1, axisEvent.value, *previousAxis);
+			stick        = &info.rightStick;
 			break;
 		default:
-			return eventbase;
+			return input;
 	}
+	bool isY = axisEvent.axis == SDL_GAMEPAD_AXIS_LEFTY || axisEvent.axis == SDL_GAMEPAD_AXIS_RIGHTY;
+	(*stick)[isY ? 1 : 0] = axisEvent.value;
+	// The right stick steers the pointer (pointerStick); it is no direction.
+	if (stick == &info.rightStick)
+		return input;
+	int axis = stickDirection(*stick, *previousAxis);
 
 	if (!previousAxis || axis == *previousAxis)
-		return eventbase;
+		return input;
 
 	if (axis == -1) {
-		eventbase.type     = SDL_KEYUP;
-		eventbase.key.type = SDL_KEYUP;
-		onsKeyboardScancode(eventbase.key) = axisMap[*previousAxis];
+		input.action = axisMap[*previousAxis];
+		input.down   = false;
 	} else {
-		eventbase.type     = SDL_KEYDOWN;
-		eventbase.key.type = SDL_KEYDOWN;
-		onsKeyboardScancode(eventbase.key) = axisMap[axis];
+		input.action = axisMap[axis];
+		input.down   = true;
 	}
 
 	*previousAxis = axis;
-	return eventbase;
+	return input;
 }
 #endif
 
-SDL_Event JoystickController::transAxis(SDL_JoyAxisEvent &axisEvent) {
-	SDL_Event eventbase{};
-	SDL_KeyboardEvent &event = eventbase.key;
-
-	onsKeyboardScancode(event) = SDL_SCANCODE_UNKNOWN;
+PadInput JoystickController::transAxis(SDL_JoyAxisEvent &axisEvent) {
+	PadInput input;
 
 	if (isGamepadActive(axisEvent.which))
-		return eventbase;
+		return input;
 
 	auto joy = joystick.find(axisEvent.which);
 	if (joy == joystick.end() || joy->second.handler == nullptr) {
 		if (ons.debug_level > 0)
 			sendToLog(LogLevel::Info, "This joystick was not used\n");
-		return eventbase;
+		return input;
 	}
 	auto &info = joy->second;
 
@@ -1222,19 +1324,18 @@ SDL_Event JoystickController::transAxis(SDL_JoyAxisEvent &axisEvent) {
 			if (axisEvent.value > 0) {
 				if (info.prevAxis != -1 && axisEvent.axis != info.prevAxis) {
 					// Unpress the button
-					map                   = info.prevAxis == 2 ? KEYMAP[13] : KEYMAP[14];
-					event.type            = SDL_KEYUP;
-					onsKeyboardScancode(event) = map;
-					info.prevAxis         = -1;
+					input.action  = info.prevAxis == 2 ? KEYMAP[13] : KEYMAP[14];
+					input.down    = false;
+					info.prevAxis = -1;
 				} else {
-					event.type            = SDL_KEYDOWN;
-					onsKeyboardScancode(event) = map;
-					info.prevAxis         = axisEvent.axis;
+					input.action  = map;
+					input.down    = true;
+					info.prevAxis = axisEvent.axis;
 				}
 			} else if (axisEvent.value <= 0 && axisEvent.axis == info.prevAxis) {
-				event.type            = SDL_KEYUP;
-				onsKeyboardScancode(event) = map;
-				info.prevAxis         = -1;
+				input.action  = map;
+				input.down    = false;
+				info.prevAxis = -1;
 			}
 		}
 	} else {
@@ -1245,18 +1346,18 @@ SDL_Event JoystickController::transAxis(SDL_JoyAxisEvent &axisEvent) {
 
 		if (axis != info.prevAxis) {
 			if (axis == -1) {
-				event.type            = SDL_KEYUP;
-				onsKeyboardScancode(event) = axisMap[info.prevAxis];
+				input.action = axisMap[info.prevAxis];
+				input.down   = false;
 			} else {
-				event.type            = SDL_KEYDOWN;
-				onsKeyboardScancode(event) = axisMap[axis];
+				input.action = axisMap[axis];
+				input.down   = true;
 			}
 
 			info.prevAxis = axis;
 		}
 	}
 
-	return eventbase;
+	return input;
 }
 
 bool JoystickController::rumble(float strength, int length) {

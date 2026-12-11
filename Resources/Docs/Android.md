@@ -513,16 +513,24 @@ its buttons.
 
 | Gesture | Sends | Where | Notes |
 | --- | --- | --- | --- |
-| Tap | Left click at the point | Everywhere | Preceded by a move, or it lands on no button. May wander up to 48 dp. Held 1 s or more, it is not a tap |
-| Two-finger tap | Right click | Everywhere | Menu |
+| Tap | Left click at the point (a real touch) | Everywhere | Preceded by a move, or it lands on no button. May wander up to 48 dp. Held 1 s or more, it is not a tap |
+| Two-finger tap | `Menu` action | Everywhere | A right click in the engine |
 | Long press | Opens the Android settings screen | Everywhere | 5 s, held still, one finger, not within 48 dp of the edge; vibrates |
-| System Back (gesture, button or key) | Right click | Everywhere | `ONSActivity.onSystemBack` |
+| System Back (gesture, button or key) | `Back` action | Everywhere | `ONSActivity.onSystemBack`; a right click in the engine |
 | Two-finger drag | Wheel, proportional | Everywhere | 100 px of finger per tick, with momentum |
-| Two-finger swipe right / left | Skip (Alt+S) / auto (A) | Novel, text | Horizontal only |
+| Two-finger swipe right / left | `Skip` / `Auto` actions | Novel, text | Horizontal only |
 | One-finger drag | Wheel, proportional | Backlog | With momentum; a drag that scrolls does not also click |
-| Three-finger tap | Middle click (jump to line) | Backlog | Nothing elsewhere |
-| Two-finger long press | Middle click (jump to line) | Backlog | 800 ms |
-| Scrollbar arrow | Page up/down, repeating while held | Backlog | |
+| Three-finger tap | `JumpToLine` action at the point | Backlog | Nothing elsewhere |
+| Two-finger long press | `JumpToLine` action at the point | Backlog | 800 ms |
+| Scrollbar arrow | `PageUp` / `PageDown` actions, repeating while held | Backlog | |
+
+Everything but the tap is an `InputAction` (`Engine/Core/InputAction.hpp`), sent
+through `TouchInput.nativeAction` as an `ONS_ACTION_EVENT`. The engine runs it
+exactly as it runs a controller button bound to the same action. These used to
+be impersonations: a right click was two fake finger-ups inside the engine's
+80 ms grouping window, a middle click three, and skip a held Alt+S. "At the
+point" means the pointer is moved there first, so the backlog line under the
+fingers is the one that is hovered.
 
 A two-finger touch commits to an axis once it passes the touch slop: vertical
 scrolls, horizontal is a swipe. Before that, a quick sideways swipe never

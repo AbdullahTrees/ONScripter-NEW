@@ -26,6 +26,7 @@ Umineko Project installation.
   - [Android](#android)
   - [Verifying downloads](#verifying-downloads)
 - [Android controls](#android-controls)
+- [Controllers](#controllers)
 - [Saves and compatibility](#saves-and-compatibility)
 - [Building from source](#building-from-source)
 - [Credits](#credits)
@@ -144,6 +145,40 @@ There are no on-screen controls for touchscreen releases like Android. You can n
 **Note: If three-finger gestures do nothing**, your phone is taking those inputs before the
 game sees them. Some OEMs like OnePlus and OPPO use three or more fingers as a system-wide gesture
 for certain actions like screenshots, and it cannot be turned off for one app. Use the other gestures as a fallback instead.
+
+## Controllers
+
+> **In progress.** Controller support is still being built and is not in a
+> release yet. What follows describes the intended behaviour and may still
+> change.
+
+Xbox, PlayStation, Switch Pro and most other controllers work on Windows, macOS,
+Linux and Android. Buttons are named by position, so "A / Cross" is the bottom
+face button whatever is printed on it.
+
+| Action | Button |
+| --- | --- |
+| Advance the text, confirm | A / Cross |
+| Back | B / Circle |
+| Open the menu | Start / Options |
+| Jump back to a line (in the backlog) | X / Square |
+| Open the backlog | Y / Triangle, or the touchpad |
+| Skip | RB / R1 |
+| Auto mode | LB / L1 |
+| Mute | Select / Share |
+| Screenshot | Home |
+| Move between buttons | D-pad or left stick |
+
+A controller without one of these buttons simply leaves that action unset.
+
+**Changing the buttons.** On Android, open the app's settings and tap an action
+under **Controller**, then press the button you want. The screen shows which
+controller is connected, and offers only the buttons it actually has. On
+desktop, add a `pad-map` line to the game's `ons.cfg` with `button:action`
+pairs, for example `pad-map=x:menu,start:none`. Buttons use SDL's names (`a`,
+`b`, `x`, `y`, `leftshoulder`, `rightshoulder`, `leftstick`, `rightstick`,
+`start`, `back`, `guide`); actions are `advance`, `back`, `menu`, `jump`,
+`backlog`, `skip`, `auto`, `mute` and `screenshot`, or `none` to unbind.
 
 ## Saves and compatibility
 

@@ -143,6 +143,9 @@ struct PerfOverlayState {
 	std::string sectionLabel;
 	uchar3 sectionColor{0xff, 0xff, 0xff};
 	uint64_t sectionSeenNanos{0};
+	// Where the script is: the label it is running, which any script has, led
+	// by the episode and chapter numbers when the stock Umineko script says so.
+	std::string positionLine;
 
 	uint64_t lastSlowSampleNanos{0};
 	uint64_t lastProcessCpuNanos{0};
@@ -296,8 +299,18 @@ static std::string perfFormatKb(int64_t kilobytes) {
  * When no wait is declared the engine is between waits, so the label falls back
  * to event_mode, which distinguishes running script from waiting on a timer.
  */
-static const char *perfSectionName(int context, uchar3 &color) {
+static const char *perfSectionName(int context, const char *screen, uchar3 &color) {
 	// Most specific first: the backlog raises the paged flag as well.
+	if (context & ONScripter::InputContextSettings) {
+		color = {0xff, 0x90, 0xc0}; // pink
+		return "SETTINGS";
+	}
+	// A menu whose stock label is known is named outright: TIPS, not SCROLLABLE.
+	if ((context & ONScripter::InputContextMenu) && screen &&
+	    !(context & (ONScripter::InputContextBacklog | ONScripter::InputContextNovel))) {
+		color = {0xc0, 0xa0, 0xff}; // violet
+		return screen;
+	}
 	if (context & ONScripter::InputContextBacklog) {
 		color = {0xff, 0xc0, 0x40}; // amber
 		return "BACKLOG";
@@ -329,9 +342,9 @@ static const char *perfSectionName(int context, uchar3 &color) {
  * four times a second lands in those gaps often enough to be misleading -- the
  * first version of this read SCRIPT while a menu was plainly on screen.
  */
-static void perfNoteSection(int context, uint64_t nowNanos) {
+static void perfNoteSection(int context, const char *screen, uint64_t nowNanos) {
 	uchar3 color{0xff, 0xff, 0xff};
-	if (const char *name = perfSectionName(context, color)) {
+	if (const char *name = perfSectionName(context, screen, color)) {
 		perfOverlay.sectionLabel     = name;
 		perfOverlay.sectionColor     = color;
 		perfOverlay.sectionSeenNanos = nowNanos;
@@ -461,6 +474,8 @@ void ONScripter::flushEvent() {
 		localEventQueue.pop_back();
 		flushEventSub(event);
 	}
+	// A release may have been among what was thrown away.
+	heldAction = {};
 }
 
 static uint64_t highResolutionTicksNanos() {
@@ -469,6 +484,8 @@ static uint64_t highResolutionTicksNanos() {
 
 void ONScripter::handleSDLEvents() {
 	updateEventQueue();
+	repeatHeldAction();
+	steerPadPointer();
 
 	// Process some checks before returning from runEventLoop (at least automode/voicewait related)
 	SDL_Event event{};
@@ -488,6 +505,52 @@ void ONScripter::handleSDLEvents() {
 		;
 	while (takeEventsOut(ONS_UPKEEP_EVENT))
 		;
+}
+
+void ONScripter::repeatHeldAction() {
+	// The engine's side of a held action: whatever sent it, a controller
+	// stick, a D-pad, a gesture, reports only the press and the release. The
+	// backlog and the menus move once per press, so while a repeating action
+	// is held it is performed again, sooner each time, as a held key is in
+	// other games. The script sees the same presses a quick tapper would make.
+	constexpr uint64_t StartIntervalNanos = 150'000'000;
+	constexpr uint64_t MinIntervalNanos   = 40'000'000;
+
+	if (heldAction.action == InputAction::None)
+		return;
+	uint64_t now = highResolutionTicksNanos();
+	// Only while waiting on a menu or the backlog: while reading, Right can
+	// advance the text, and a held stick must not race through the story.
+	// The timing carries on meanwhile, since the script leaves the button
+	// wait briefly after every press it handles.
+	if (now < heldAction.nextNanos)
+		return;
+	// event_mode belongs to whichever handler is running; a button wait is a
+	// handler of its own, so ask them all.
+	bool waitingForButton = event_mode & WAIT_BUTTON_MODE;
+	{
+		Lock lock(&registeredCRActions);
+		for (const auto &action : registeredCRActions)
+			waitingForButton |= (action->eventMode() & WAIT_BUTTON_MODE) != 0;
+	}
+	if (!waitingForButton)
+		return;
+
+	SDL_Event press{};
+	press.type       = ONS_ACTION_EVENT;
+	press.user.code  = static_cast<int>(heldAction.action);
+	press.user.data1 = reinterpret_cast<void *>(1);
+	press.user.data2 = reinterpret_cast<void *>(static_cast<uintptr_t>(ActionOrigin::Repeat));
+	localEventQueue.emplace_front(press);
+	press.user.data1 = nullptr;
+	localEventQueue.emplace_front(press);
+
+	// A stick repeats at half a button's rate.
+	const uint64_t scale = heldAction.fromStick ? 2 : 1;
+	if (heldAction.intervalNanos == 0)
+		heldAction.intervalNanos = StartIntervalNanos * scale;
+	heldAction.nextNanos     = now + heldAction.intervalNanos;
+	heldAction.intervalNanos = std::max(MinIntervalNanos * scale, heldAction.intervalNanos * 17 / 20);
 }
 
 bool ONScripter::takeEventsOut(uint32_t type) {
@@ -805,6 +868,28 @@ void ONScripter::updateFpsCounter(double averageFrameMs, double lastFrameMs) {
 	              perfFormatKb(static_cast<int64_t>(perfOverlay.pooledKb)).c_str());
 	perfOverlay.bodyLines[3] = buffer;
 
+	{
+		std::string position;
+		const UminekoStory story = uminekoStoryPosition(script_h);
+		if (story.episode > 0)
+			position = "EP " + std::to_string(story.episode);
+		if (!story.chapterNumber.empty())
+			position += (position.empty() ? "CH " : "  CH ") + story.chapterNumber;
+		const char *current    = script_h.getCurrent(); // null until the script starts
+		const LabelInfo *label = current ? script_h.getLabelByAddress(current) : nullptr;
+		if (label && label->name) {
+			if (!position.empty())
+				position += "  ";
+			position += '*';
+			position += label->name;
+		}
+		// The panel is sized for the widest numbers row; a long label is cut.
+		constexpr size_t PositionChars = 44;
+		if (position.size() > PositionChars)
+			position.resize(PositionChars);
+		perfOverlay.positionLine = std::move(position);
+	}
+
 	fps_overlay_dirty = true;
 
 #if defined(DROID)
@@ -814,6 +899,7 @@ void ONScripter::updateFpsCounter(double averageFrameMs, double lastFrameMs) {
 		std::vector<std::string> lines{fps_overlay_text};
 		lines.insert(lines.end(), perfOverlay.bodyLines.begin(), perfOverlay.bodyLines.end());
 		lines.push_back(perfOverlay.sectionLabel);
+		lines.push_back(perfOverlay.positionLine);
 		const uint32_t sectionColor = (static_cast<uint32_t>(perfOverlay.sectionColor.x) << 16) |
 		                              (static_cast<uint32_t>(perfOverlay.sectionColor.y) << 8) |
 		                              static_cast<uint32_t>(perfOverlay.sectionColor.z);
@@ -912,8 +998,9 @@ void ONScripter::drawFpsOverlay() {
 
 	const uint16_t overlayWidth  = detailed ? 500 : 170;
 	const uint16_t sectionY = static_cast<uint16_t>(bodyY + PERF_BODY_LINES * bodyStep + sectionGap);
+	const uint16_t positionY = static_cast<uint16_t>(sectionY + sectionSize + 6);
 	const uint16_t overlayHeight =
-	    detailed ? static_cast<uint16_t>(sectionY + sectionSize + 10) : 44;
+	    detailed ? static_cast<uint16_t>(positionY + bodySize + 10) : 44;
 	constexpr float overlayX = 16.0f;
 	constexpr float overlayY = 16.0f;
 
@@ -1043,6 +1130,12 @@ void ONScripter::drawFpsOverlay() {
 				drawLine(perfOverlay.sectionLabel, sectionY, sectionSize);
 				style.color = previous;
 			}
+			if (!perfOverlay.positionLine.empty()) {
+				const uchar3 previous = style.color;
+				style.color           = {0xb0, 0xb0, 0xb0};
+				drawLine(perfOverlay.positionLine, positionY, bodySize);
+				style.color = previous;
+			}
 		}
 
 		fps_overlay_dirty = false;
@@ -1072,6 +1165,22 @@ uint64_t ONScripter::nextUpdateNanos() {
 			schedule.requireAfter(action->terminated ? 0 : action->nextUpdateNanos());
 	}
 	schedule.requireAfter(nextAnimationUpdateNanos());
+	// A held action repeats from the frame loop, so wake for its next repeat;
+	// an idle backlog otherwise sleeps far longer than one repeat.
+	{
+		float dx, dy;
+		if (joyCtrl.pointerStick(dx, dy))
+			return 0; // the pointer is being steered
+	}
+	if (padPointerDrawn) {
+		// Wake to take the pointer away once it has lingered.
+		const uint64_t now = highResolutionTicksNanos();
+		schedule.requireAfter(padPointerVisibleUntilNanos > now ? padPointerVisibleUntilNanos - now : 0);
+	}
+	if (heldAction.action != InputAction::None) {
+		const uint64_t now = highResolutionTicksNanos();
+		schedule.requireAfter(heldAction.nextNanos > now ? heldAction.nextNanos - now : 0);
+	}
 	if (fps_overlay_visible || show_fps_counter)
 		schedule.requireAfter(FPS_DISPLAY_UPDATE_INTERVAL_NS);
 	if (allow_rendering) {
@@ -1245,7 +1354,7 @@ void ONScripter::waitEvent(int count, bool nopPreferred, const std::function<boo
 			androidInputContext.store(context, std::memory_order_release);
 #endif
 			if (perf_overlay_enabled)
-				perfNoteSection(context, highResolutionTicksNanos());
+				perfNoteSection(context, uminekoScreenTag(button_wait_screen), highResolutionTicksNanos());
 		}
 		uint64_t framesOvershoot = 0;
 		uint64_t nanosPerFrame   = fps->nanosPerFrame();
@@ -1307,7 +1416,36 @@ void ONScripter::waitEvent(int count, bool nopPreferred, const std::function<boo
 			// is redrawn under it -- and that redraw is in the frame times the panel
 			// reports. Where the panel is an Android view composited above the
 			// surface, a visible counter is no reason to redraw anything.
-			if (((PERF_OVERLAY_DRAWN_BY_ENGINE && fps_overlay_visible) || fps_overlay_refresh_required) &&
+			// The focus frame is drawn over the finished scene, so the scene is
+			// redrawn whenever the frame moves or goes, to clear the old one.
+			RenderRect focus{};
+			const bool focusWanted = padPointer && !padPointerSteered && joyCtrl.hasDevice() && focusNeedsFrame(focus);
+			const bool focusChanged =
+			    focusWanted != focusFrameShown ||
+			    (focusWanted && (focus.x != focusFrameRect.x || focus.y != focusFrameRect.y || focus.w != focusFrameRect.w ||
+			                     focus.h != focusFrameRect.h));
+			focusFrameShown = focusWanted;
+			if (focusWanted)
+				focusFrameRect = focus;
+			// The right stick steers a pointer. Where the system draws none
+			// (Android), it is drawn here, likewise over the finished scene.
+			bool pointerChanged = false;
+#if defined(IOS) || defined(DROID)
+			{
+				// Shown while the stick moves it and for a moment after.
+				const bool shown = padPointer && padPointerSteered && joyCtrl.hasDevice() &&
+				                   highResolutionTicksNanos() < padPointerVisibleUntilNanos;
+				int x = 0, y = 0;
+				if (shown)
+					onsGetMouseState(&x, &y);
+				pointerChanged   = shown != padPointerDrawn || (shown && (x != padPointerDrawnX || y != padPointerDrawnY));
+				padPointerDrawn  = shown;
+				padPointerDrawnX = x;
+				padPointerDrawnY = y;
+			}
+#endif
+			if (((PERF_OVERLAY_DRAWN_BY_ENGINE && fps_overlay_visible) || fps_overlay_refresh_required || focusChanged ||
+			     pointerChanged) &&
 			    !screenChanged) {
 				RenderRect fullRect = full_script_clip;
 				flushDirect(fullRect, fullRect, refreshMode() | CONSTANT_REFRESH_MODE | REFRESH_BEFORESCENE_MODE);
@@ -1318,6 +1456,11 @@ void ONScripter::waitEvent(int count, bool nopPreferred, const std::function<boo
 				onsGetMouseState(&x, &y);
 				gpu.copyGPUImage(cursor_gpu, nullptr, nullptr, screen_target, x, y);
 			}
+
+			if (focusFrameShown)
+				drawFocusFrame();
+			if (padPointerDrawn)
+				drawPadPointer();
 
 			if (PERF_OVERLAY_DRAWN_BY_ENGINE)
 				drawFpsOverlay();
@@ -1621,6 +1764,13 @@ int ONScripter::currentInputContext() const {
 		context |= InputContextText;
 	if (event_mode != IDLE_EVENT_MODE)
 		context |= InputContextBusy;
+	// btnwait keeps its wait mode on its ButtonWaitAction, not in event_mode,
+	// so these flags' own lifetime (set as the wait starts, cleared as it ends)
+	// is what bounds them.
+	if (button_wait_active)
+		context |= InputContextMenu;
+	if (button_wait_screen == UminekoScreen::Settings)
+		context |= InputContextSettings;
 	return context;
 }
 
@@ -1788,11 +1938,45 @@ bool ONScripter::checkClearVoice() {
 	return false;
 }
 
-// returns true if should break out of the event loop
-bool ONScripter::mousePressEvent(SDL_MouseButtonEvent &event, EventProcessingState &state) {
+/**
+ * A click, however it arrived: a mouse button, a grouped touch, or a Back,
+ * Menu or JumpToLine action. x and y are script coordinates.
+ *
+ * scrollbarDrag lets a left press start dragging a scrollbar thumb, which only
+ * the mouse has ever done; touch and actions pass false and behave as before.
+ */
+bool ONScripter::clickEvent(EventProcessingState &state, bool left, bool right, bool middle, bool up, bool down,
+                            int x, int y, bool scrollbarDrag) {
 	if (event_mode & WAIT_BUTTON_MODE)
 		last_keypress = SDL_NUM_SCANCODES;
 
+	if (automode_flag)
+		return checkClearAutomode(state, up);
+
+	if (checkClearTrap(left, right))
+		return true;
+
+	state.buttonState.reset();
+	state.buttonState.x         = x;
+	state.buttonState.y         = y;
+	state.buttonState.down_flag = false;
+
+	if (checkClearSkip(state))
+		return true;
+
+	if (scrollbarDrag && (event_mode & WAIT_BUTTON_MODE) && left && down &&
+	    beginScrollableScrollbarDrag(x, y))
+		return false;
+
+	if (!mouseButtonDecision(state, left, right, middle, up, down))
+		return false;
+
+	return checkClearVoice();
+}
+
+// returns true if should break out of the event loop
+bool ONScripter::mousePressEvent(SDL_MouseButtonEvent &event, EventProcessingState &state) {
+	padPointer = false;
 	bool type_up    = event.type == SDL_MOUSEBUTTONUP;
 	bool type_down  = event.type == SDL_MOUSEBUTTONDOWN;
 	bool btn_left   = event.button == SDL_BUTTON_LEFT;
@@ -1800,37 +1984,20 @@ bool ONScripter::mousePressEvent(SDL_MouseButtonEvent &event, EventProcessingSta
 	bool btn_middle = event.button == SDL_BUTTON_MIDDLE;
 
 	if (btn_left && type_up && scrollbarDragState.active()) {
+		if (event_mode & WAIT_BUTTON_MODE)
+			last_keypress = SDL_NUM_SCANCODES;
 		endScrollableScrollbarDrag();
 		return false;
 	}
 
-	if (automode_flag)
-		return checkClearAutomode(state, type_up);
-
-	if (checkClearTrap(btn_left, btn_right))
-		return true;
-
-	state.buttonState.reset();
-	state.buttonState.x = event.x;
-	state.buttonState.y = event.y;
-	window.translateWindowToScriptCoords(state.buttonState.x, state.buttonState.y);
-	state.buttonState.down_flag = false;
-
-	if (checkClearSkip(state))
-		return true;
-
-	if ((event_mode & WAIT_BUTTON_MODE) && btn_left) {
-		if (type_down && beginScrollableScrollbarDrag(state.buttonState.x, state.buttonState.y))
-			return false;
-	}
-
-	if (!mouseButtonDecision(state, btn_left, btn_right, btn_middle, type_up, type_down))
-		return false;
-
-	return checkClearVoice();
+	int x = event.x;
+	int y = event.y;
+	window.translateWindowToScriptCoords(x, y);
+	return clickEvent(state, btn_left, btn_right, btn_middle, type_up, type_down, x, y, true);
 }
 
 bool ONScripter::touchEvent(SDL_Event &event, EventProcessingState &state) {
+	padPointer = false;
 	if (event_mode & WAIT_BUTTON_MODE)
 		last_keypress = SDL_NUM_SCANCODES;
 
@@ -1850,6 +2017,12 @@ bool ONScripter::touchEvent(SDL_Event &event, EventProcessingState &state) {
 			onsKeyboardScancode(k.key) = c;
 			k.type                     = SDL_KEYUP;
 			localEventQueue.emplace_front(k);
+		};
+		auto sendAction = [this](InputAction a) {
+			SDL_Event e{};
+			e.type      = ONS_ACTION_EVENT;
+			e.user.code = static_cast<int>(a);
+			localEventQueue.emplace_front(e);
 		};
 
 		SDL_MultiGestureEvent &gesture = event.mgesture;
@@ -1880,13 +2053,13 @@ bool ONScripter::touchEvent(SDL_Event &event, EventProcessingState &state) {
 				last_touchswipe.h = gesture.y - last_touchswipe.y; // h > 0 -> down
 
 				if (last_touchswipe.w > TOUCH_ACTION_THRESHOLD_X) { // right
-					sendKeyEvent(ONS_SCANCODE_SKIP);
+					sendAction(InputAction::Skip);
 				} else if (last_touchswipe.w < -TOUCH_ACTION_THRESHOLD_X) { // left
 					sendKeyEvent(SDL_SCANCODE_A);
 				} else if (last_touchswipe.h > TOUCH_ACTION_THRESHOLD_Y) { // down
 					sendKeyEvent(SDL_SCANCODE_TAB);
 				} else if (last_touchswipe.h < -TOUCH_ACTION_THRESHOLD_Y) { // up
-					sendKeyEvent(ONS_SCANCODE_MUTE);
+					sendAction(InputAction::Mute);
 				} else {
 					return false;
 				}
@@ -1917,24 +2090,8 @@ bool ONScripter::touchEvent(SDL_Event &event, EventProcessingState &state) {
 	event_x = static_cast<int>(event.tfinger.x * window.script_width);
 	event_y = static_cast<int>(event.tfinger.y * window.script_height);
 
-	if (automode_flag)
-		return checkClearAutomode(state, type_up);
-
-	if (checkClearTrap(btn_left, btn_right))
-		return true;
-
-	state.buttonState.reset();
-	state.buttonState.x         = event_x;
-	state.buttonState.y         = event_y;
-	state.buttonState.down_flag = false;
-
-	if (checkClearSkip(state))
-		return true;
-
-	if (!mouseButtonDecision(state, btn_left, btn_right, btn_middle, type_up, type_down))
-		return false;
-
-	return checkClearVoice();
+	return clickEvent(state, btn_left, btn_right, btn_middle, type_up, type_down,
+	                  static_cast<int>(event_x), static_cast<int>(event_y), false);
 }
 
 bool ONScripter::mouseScrollEvent(SDL_MouseWheelEvent &event, EventProcessingState &state) {
@@ -2012,6 +2169,399 @@ void ONScripter::shiftHoveredButtonInDirection(int diff) {
 	}
 }
 
+namespace {
+
+/**
+ * Where one D-pad press goes among the buttons, by their positions alone.
+ *
+ * rects are the buttons' areas on screen, from the index of the highlighted
+ * one or -1, origin the point to look from (the highlighted button, or the
+ * pointer the right stick left between buttons). direction is the
+ * PadDirection the player pressed.
+ *
+ * In order:
+ *   1. the nearest button further along the same lane -- a column for Up and
+ *      Down, a row for Left and Right;
+ *   2. at the end of the highlighted button's own column or row, a button
+ *      off to the side that lies at least twice as far ahead as aside -- Right from the end
+ *      of a grid onto scroll arrows beyond it -- or else one in rescue, which
+ *      no press could otherwise reach from here, lying the way the player
+ *      pressed;
+ *   3. otherwise round that column or row: Up from the top of a menu lands on
+ *      its last entry, not on a button far off to the side;
+ *   4. the nearest button that way, wherever it is, for a button standing
+ *      alone or the pointer between buttons;
+ *   5. onto the longest line on screen -- the save screen's page numbers for
+ *      Left and Right, its slots for Up and Down.
+ *
+ * Returns an index into rects; rects must not be empty.
+ */
+int padNavStep(const std::vector<RenderRect> &rects, int from, const RenderRect &origin, bool haveOrigin,
+               int direction, const std::vector<char> *rescue) {
+	const bool horizontal = direction == PadLeft || direction == PadRight;
+	const bool forward    = direction == PadRight || direction == PadDown;
+
+	// Positions along the direction of travel and across it.
+	auto along       = [horizontal](const RenderRect &r) { return horizontal ? r.x + r.w / 2 : r.y + r.h / 2; };
+	auto acrossStart = [horizontal](const RenderRect &r) { return horizontal ? r.y : r.x; };
+	auto acrossSize  = [horizontal](const RenderRect &r) { return horizontal ? r.h : r.w; };
+	// Two buttons share a line when each one's middle falls within the other's
+	// extent across the direction of travel.
+	auto lined = [&](const RenderRect &a, const RenderRect &b) {
+		float aStart = acrossStart(a), aSize = acrossSize(a);
+		float bStart = acrossStart(b), bSize = acrossSize(b);
+		float aMiddle = aStart + aSize / 2, bMiddle = bStart + bSize / 2;
+		return aMiddle >= bStart && aMiddle <= bStart + bSize && bMiddle >= aStart && bMiddle <= aStart + aSize;
+	};
+
+	// The nearest button the way the player pressed: distance along the
+	// direction, plus twice the gap across it, so a button straight ahead beats
+	// a nearer one off to the side. ownLane admits only buttons overlapping the
+	// origin across the direction of travel; ahead admits, off the lane, only
+	// buttons at least twice as far ahead as aside; only, when given, limits the search
+	// to the buttons it marks. Off the lane a button counts as that way only
+	// when it lies wholly past the origin's middle: one beside the origin and
+	// barely further along is not "to the right" of it.
+	enum class Reach { Lane, Cone, Anywhere };
+	auto nearestAhead = [&](Reach reach, const std::vector<char> *only) {
+		int nearest = -1;
+		float best  = 0;
+		for (int i = 0; i < static_cast<int>(rects.size()); i++) {
+			if (i == from || (only && !(*only)[i]))
+				continue;
+			const RenderRect &to = rects[i];
+			float ahead = (along(to) - along(origin)) * (forward ? 1 : -1);
+			if (ahead < 1)
+				continue;
+			float gap = std::max({0.0f, acrossStart(to) - (acrossStart(origin) + acrossSize(origin)),
+			                      acrossStart(origin) - (acrossStart(to) + acrossSize(to))});
+			if (reach == Reach::Lane) {
+				// Sharing the lane takes real overlap: more than a quarter of
+				// the smaller of the two. Staggered rows of portraits touch,
+				// and a neighbour half a step along the row above is not in
+				// this row; an option half over a button below it is above it.
+				float overlap = std::min(acrossStart(to) + acrossSize(to), acrossStart(origin) + acrossSize(origin)) -
+				                std::max(acrossStart(to), acrossStart(origin));
+				if (overlap * 4 <= std::min(acrossSize(to), acrossSize(origin)))
+					continue;
+			}
+			if (reach != Reach::Lane) {
+				float nearEdge = forward ? along(to) - (horizontal ? to.w : to.h) / 2
+				                         : along(to) + (horizontal ? to.w : to.h) / 2;
+				if ((nearEdge - along(origin)) * (forward ? 1 : -1) < 0)
+					continue;
+			}
+			if (reach == Reach::Cone) {
+				// Leaving the line at its end is for a button wholly past the
+				// origin's leading edge that either partly shares its lane --
+				// overlapping by over a quarter, like an option sitting above
+				// the space between two buttons below it -- or is set clear
+				// of it by a quarter of its size. A neighbouring row of the
+				// same grid, touching or tightly packed, is neither: there
+				// the line goes round instead.
+				float lead     = along(origin) + (forward ? 1 : -1) * (horizontal ? origin.w : origin.h) / 2;
+				float nearEdge = forward ? along(to) - (horizontal ? to.w : to.h) / 2
+				                         : along(to) + (horizontal ? to.w : to.h) / 2;
+				float overlap  = std::min(acrossStart(to) + acrossSize(to), acrossStart(origin) + acrossSize(origin)) -
+				                std::max(acrossStart(to), acrossStart(origin));
+				bool sharesLane = overlap * 4 > std::min(acrossSize(to), acrossSize(origin));
+				bool setApart   = gap * 4 >= acrossSize(origin);
+				if ((nearEdge - lead) * (forward ? 1 : -1) < 0 || 2 * gap > ahead || !(sharesLane || setApart))
+					continue;
+			}
+			float middles = std::abs((acrossStart(to) + acrossSize(to) / 2) - (acrossStart(origin) + acrossSize(origin) / 2));
+			float score   = ahead + 2 * gap + middles / 100;
+			if (nearest < 0 || score < best) {
+				best    = score;
+				nearest = i;
+			}
+		}
+		return nearest;
+	};
+	auto lineThrough = [&](int a) {
+		std::vector<int> members;
+		for (int i = 0; i < static_cast<int>(rects.size()); i++) {
+			if (lined(rects[a], rects[i]))
+				members.push_back(i);
+		}
+		std::sort(members.begin(), members.end(), [&](int x, int y) { return along(rects[x]) < along(rects[y]); });
+		return members;
+	};
+	// The next one round a line from the highlighted button, or the line's
+	// first (last, going back) when the highlighted button is not on it.
+	auto roundLine = [&](const std::vector<int> &line) {
+		auto at = std::find(line.begin(), line.end(), from);
+		if (at == line.end())
+			return forward ? line.front() : line.back();
+		return line[(static_cast<size_t>(at - line.begin()) + (forward ? 1 : line.size() - 1)) % line.size()];
+	};
+
+	if (haveOrigin) {
+		int next = nearestAhead(Reach::Lane, nullptr);
+		if (next >= 0)
+			return next;
+	}
+
+	if (from >= 0) {
+		auto line = lineThrough(from);
+		if (line.size() >= 2) {
+			int next = nearestAhead(Reach::Cone, nullptr);
+			if (next < 0 && rescue)
+				next = nearestAhead(Reach::Anywhere, rescue);
+			return next >= 0 ? next : roundLine(line);
+		}
+	}
+
+	if (haveOrigin) {
+		int next = nearestAhead(Reach::Anywhere, nullptr);
+		if (next >= 0)
+			return next;
+	}
+
+	std::vector<int> longest;
+	for (int i = 0; i < static_cast<int>(rects.size()); i++) {
+		auto line = lineThrough(i);
+		if (line.size() > longest.size())
+			longest = std::move(line);
+	}
+	return roundLine(longest);
+}
+
+bool sameRects(const std::vector<RenderRect> &a, const std::vector<RenderRect> &b) {
+	if (a.size() != b.size())
+		return false;
+	for (size_t i = 0; i < a.size(); i++) {
+		if (a[i].x != b[i].x || a[i].y != b[i].y || a[i].w != b[i].w || a[i].h != b[i].h)
+			return false;
+	}
+	return true;
+}
+
+} // namespace
+
+void ONScripter::moveButtonFocus(bool horizontal, bool forward) {
+	// The buttons as they are on screen. The script's order is the order it
+	// made them in, which rarely matches the layout: the backlog's runs from
+	// its scroll arrows to Exit backwards.
+	std::vector<ButtonLink *> links;
+	std::vector<RenderRect> rects;
+	for (auto *b = root_button_link.next; b; b = b->next) {
+		if (b->select_rect.w <= 0 || b->select_rect.h <= 0)
+			continue;
+		if ((b->button_type == ButtonLink::SPRITE_BUTTON || b->button_type == ButtonLink::EX_SPRITE_BUTTON) &&
+		    !sprite_info[b->sprite_no].visible)
+			continue;
+		// Off the picture, though shown: the Config screen lays its pages side
+		// by side and slides them across, so the other pages' buttons are still
+		// there, a screen to the left or right. A press must not land on one.
+		const float centreX = b->select_rect.x + b->select_rect.w / 2, centreY = b->select_rect.y + b->select_rect.h / 2;
+		if (centreX < 0 || centreY < 0 || centreX >= window.script_width || centreY >= window.script_height)
+			continue;
+		links.push_back(b);
+		rects.push_back(b->select_rect);
+	}
+	if (links.empty())
+		return;
+
+	const int direction = horizontal ? (forward ? PadRight : PadLeft) : (forward ? PadDown : PadUp);
+
+	int current = -1;
+	if (hoveringButton && previouslyHoveredButtonLink) {
+		auto it = std::find(links.begin(), links.end(), previouslyHoveredButtonLink);
+		if (it != links.end())
+			current = static_cast<int>(it - links.begin());
+	}
+
+	// Where to look from: the highlighted button, or else the controller's
+	// pointer, wherever the right stick left it.
+	RenderRect origin{};
+	bool haveOrigin = current >= 0;
+	if (current >= 0) {
+		origin = rects[current];
+	} else if (padPointer) {
+		int x, y;
+		onsGetMouseState(&x, &y);
+		window.translateWindowToScriptCoords(x, y);
+		origin     = RenderRect{static_cast<float>(x), static_cast<float>(y), 1, 1};
+		haveOrigin = true;
+	}
+
+	// Going round a column or row can leave a button that no press reaches,
+	// such as a lone pair of scroll arrows beside a grid whose every button
+	// has a row and a column of its own. So each press first finds what the
+	// presses reach from here, and a wrap gives way to anything they do not.
+	//
+	// Where each press goes from each button depends only on where the buttons
+	// are, so that table is kept until they move; a press then costs a walk
+	// over a few dozen buttons. This runs per press, never per frame.
+	std::vector<char> rescue;
+	int unaided = -1;
+	if (current >= 0) {
+		if (!sameRects(padNavRects, rects)) {
+			padNavRects = rects;
+			padNavSteps.assign(rects.size(), {});
+			for (int i = 0; i < static_cast<int>(rects.size()); i++) {
+				for (int d = 0; d < PadDirections; d++)
+					padNavSteps[i][d] = padNavStep(rects, i, rects[i], true, d, nullptr);
+			}
+		}
+		std::vector<char> reached(rects.size(), 0);
+		std::vector<int> queue{current};
+		reached[current] = 1;
+		for (size_t q = 0; q < queue.size(); q++) {
+			for (int next : padNavSteps[queue[q]]) {
+				if (!reached[next]) {
+					reached[next] = 1;
+					queue.push_back(next);
+				}
+			}
+		}
+		if (std::find(reached.begin(), reached.end(), 0) != reached.end()) {
+			rescue.resize(reached.size());
+			for (size_t i = 0; i < reached.size(); i++)
+				rescue[i] = !reached[i];
+		}
+		unaided = padNavSteps[current][direction];
+	}
+
+	int target = padNavStep(rects, current, origin, haveOrigin, direction, rescue.empty() ? nullptr : &rescue);
+	if (unaided >= 0 && target != unaided)
+		sendToLog(LogLevel::Info, "Controller focus: reached a button no press led to, at %.0f,%.0f %.0fx%.0f\n",
+		          rects[target].x, rects[target].y, rects[target].w, rects[target].h);
+
+	// The pointer goes to the button, and the button is highlighted the way a
+	// mouse arriving there highlights it -- whatever the script made of that.
+	const RenderRect &to = rects[target];
+	float x = to.x + to.w / 2, y = to.y + to.h / 2;
+	addToPostponedEventChanges("move pointer to button", [this, x, y]() { movePadPointer(x, y, false); });
+}
+
+void ONScripter::movePadPointer(float x, float y, bool steered) {
+	// Clamped to the picture: the script's areas are all inside it.
+	x = std::clamp(x, 0.0f, static_cast<float>(window.script_width - 1));
+	y = std::clamp(y, 0.0f, static_cast<float>(window.script_height - 1));
+	padPointerX = x;
+	padPointerY = y;
+	padPointer        = true;
+	padPointerSteered = steered;
+	int wx = static_cast<int>(x), wy = static_cast<int>(y);
+	window.translateScriptToWindowCoords(wx, wy);
+	// SDL reports this as an ordinary mouse motion -- on Android too, where
+	// it moves SDL's own pointer -- so everything that follows the mouse
+	// follows the controller.
+	window.setMousePosition(wx, wy);
+}
+
+void ONScripter::steerPadPointer() {
+	float dx, dy;
+	if (!joyCtrl.pointerStick(dx, dy)) {
+		padPointerSteerNanos = 0;
+		return;
+	}
+	const uint64_t now = highResolutionTicksNanos();
+	padPointerVisibleUntilNanos = now + PadPointerLingerNanos;
+	if (padPointerSteerNanos == 0 || !padPointer) {
+		// Pick up from wherever the pointer is now.
+		int x, y;
+		onsGetMouseState(&x, &y);
+		window.translateWindowToScriptCoords(x, y);
+		padPointerX          = static_cast<float>(x);
+		padPointerY          = static_cast<float>(y);
+		padPointerSteerNanos = now;
+		return;
+	}
+	const float seconds   = std::min(0.1f, static_cast<float>(now - padPointerSteerNanos) / 1e9f);
+	padPointerSteerNanos  = now;
+	// A gentle push for fine aim, a full one to cross the screen in about
+	// a second: speed grows with the square of the deflection.
+	const float magnitude = std::min(1.0f, std::sqrt(dx * dx + dy * dy));
+	const float speed     = static_cast<float>(window.script_width) * magnitude * magnitude;
+	if (magnitude <= 0)
+		return;
+	movePadPointer(padPointerX + dx / magnitude * speed * seconds, padPointerY + dy / magnitude * speed * seconds, true);
+}
+
+bool ONScripter::focusNeedsFrame(RenderRect &rect) {
+	// Most buttons show they are highlighted: a sprite button with a second
+	// cell switches to it, other buttons draw their highlighted image. A
+	// sprite button with one cell -- the character portraits -- looks the
+	// same either way, and a controller shows no pointer to tell where it is.
+	if (!hoveringButton || !previouslyHoveredButtonLink)
+		return false;
+	ButtonLink *b = root_button_link.next;
+	while (b && b != previouslyHoveredButtonLink)
+		b = b->next;
+	if (!b || b->select_rect.w <= 0 || b->select_rect.h <= 0)
+		return false;
+	if (b->button_type != ButtonLink::SPRITE_BUTTON && b->button_type != ButtonLink::EX_SPRITE_BUTTON)
+		return false;
+	if (b->button_type == ButtonLink::EX_SPRITE_BUTTON && b->exbtn_ctl)
+		return false;
+	AnimationInfo *anim = b->anim ? b->anim : &sprite_info[b->sprite_no];
+	if (anim->num_of_cells >= 2)
+		return false;
+	rect = b->select_rect;
+	return true;
+}
+
+void ONScripter::drawPadPointer() {
+	// A plain arrow, the shape every pointer has, with its tip where the
+	// pointer is: the position SDL holds for the mouse, in script units, as
+	// the buttons are hovered from it. copyGPUImage adds the letterbox.
+	if (!pad_pointer_gpu) {
+		static constexpr const char *Shape[] = {
+		    "B           ", "BB          ", "BWB         ", "BWWB        ", "BWWWB       ",
+		    "BWWWWB      ", "BWWWWWB     ", "BWWWWWWB    ", "BWWWWWWWB   ", "BWWWWWWWWB  ",
+		    "BWWWWWWWWWB ", "BWWWWWWBBBBB", "BWWWBWWB    ", "BWWBBWWB    ", "BWB  BWWB   ",
+		    "BB   BWWB   ", "B     BWWB  ", "      BWWB  ", "       BB   "};
+		constexpr int Width = 12, Height = 19;
+		SDL_Surface *surface = onsCreateRGBSurface(0, Width, Height, 32, 0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000);
+		if (!surface)
+			return;
+		auto *pixels = static_cast<uint32_t *>(surface->pixels);
+		for (int row = 0; row < Height; row++) {
+			for (int column = 0; column < Width; column++) {
+				char c   = Shape[row][column];
+				auto &px = pixels[row * (surface->pitch / 4) + column];
+				px       = c == 'B' ? 0xFF000000 : c == 'W' ? 0xFFFFFFFF : 0x00000000;
+			}
+		}
+		pad_pointer_gpu = gpu.copyImageFromSurface(surface);
+		SDL_FreeSurface(surface);
+		if (!pad_pointer_gpu)
+			return;
+	}
+	int x, y;
+	onsGetMouseState(&x, &y);
+	window.translateWindowToScriptCoords(x, y);
+	// Sized to the picture, as a mouse pointer is to the screen. The image
+	// is scaled about its middle, so shift it to keep the tip on the point.
+	const float scale = std::max(1.0f, window.script_height / 540.0f);
+	const float grow  = (scale - 1) / 2;
+	gpu.copyGPUImage(pad_pointer_gpu, nullptr, nullptr, screen_target, x + pad_pointer_gpu->w * grow,
+	                 y + pad_pointer_gpu->h * grow, scale, scale);
+}
+
+void ONScripter::drawFocusFrame() {
+	// Rectangles are drawn as given, so the letterbox is added here.
+	RenderRect *clip = nullptr;
+	float x = focusFrameRect.x, y = focusFrameRect.y;
+	window.translateRendering(x, y, clip);
+	constexpr float Thickness = 4, Outset = 4;
+	const float left = x - Outset, top = y - Outset;
+	const float width = focusFrameRect.w + 2 * Outset, height = focusFrameRect.h + 2 * Outset;
+	auto frame = [&](float grow, float thickness, SDL_Color colour) {
+		float l = left - grow, t = top - grow, w = width + 2 * grow, h = height + 2 * grow;
+		GPU_RectangleFilled2(screen_target, GPU_Rect{l, t, w, thickness}, colour);
+		GPU_RectangleFilled2(screen_target, GPU_Rect{l, t + h - thickness, w, thickness}, colour);
+		GPU_RectangleFilled2(screen_target, GPU_Rect{l, t, thickness, h}, colour);
+		GPU_RectangleFilled2(screen_target, GPU_Rect{l + w - thickness, t, thickness, h}, colour);
+	};
+	// A dark edge outside a light one, to stand out on any background.
+	frame(Thickness, Thickness, SDL_Color{0, 0, 0, 160});
+	frame(0, Thickness, SDL_Color{255, 236, 170, 235});
+}
+
 int ONScripter::buttonNumberToLinkIndex(int buttonNo) {
 	int totalButtons = getTotalButtonCount();
 	ButtonLink *button{root_button_link.next};
@@ -2036,6 +2586,68 @@ int ONScripter::getTotalButtonCount() const {
 	}
 	return totalButtonCount;
 }
+
+namespace {
+
+/**
+ * The keyboard keys that ask for an engine action rather than send the script
+ * a key. Everything else the keyboard does stays a key, read where it always
+ * was, because the script asks for many of them by name.
+ *
+ * The modifiers are the ones held when the key is handled, as before: Alt+S is
+ * skip, a bare S is not (it only clears skip, which keyPressEvent still reads
+ * off the key itself).
+ */
+InputAction keyboardAction(SDL_Scancode key, const KeyState &keys) {
+	switch (key) {
+		case SDL_SCANCODE_S:
+			return keys.opt ? InputAction::Skip : InputAction::None;
+		case SDL_SCANCODE_A:
+			return InputAction::Auto;
+		case SDL_SCANCODE_M:
+			return keys.opt ? InputAction::Mute : InputAction::None;
+		case SDL_SCANCODE_E:
+			return keys.opt ? InputAction::Screenshot : InputAction::None;
+		case SDL_SCANCODE_F:
+			return keys.opt ? InputAction::FpsOverlay : InputAction::Fullscreen;
+		default:
+			return InputAction::None;
+	}
+}
+
+/**
+ * The key an action carries into the key handler, for the actions that are a
+ * script key underneath. The script reads these keys, so the action must
+ * arrive as the key for the script to see the same thing it always has.
+ */
+SDL_Scancode actionKey(InputAction action) {
+	switch (action) {
+		case InputAction::Advance:
+			return SDL_SCANCODE_RETURN;
+		case InputAction::Backlog:
+			return SDL_SCANCODE_H;
+		case InputAction::Up:
+			return SDL_SCANCODE_UP;
+		case InputAction::Down:
+			return SDL_SCANCODE_DOWN;
+		case InputAction::Left:
+			return SDL_SCANCODE_LEFT;
+		case InputAction::Right:
+			return SDL_SCANCODE_RIGHT;
+		case InputAction::PageUp:
+			return SDL_SCANCODE_PAGEUP;
+		case InputAction::PageDown:
+			return SDL_SCANCODE_PAGEDOWN;
+		case InputAction::Auto:
+			// The key auto mode has always been on. getkey-style script reads
+			// of the last key keep seeing it.
+			return SDL_SCANCODE_A;
+		default:
+			return SDL_SCANCODE_UNKNOWN;
+	}
+}
+
+} // namespace
 
 // returns true if should break out of the event loop
 bool ONScripter::keyDownEvent(SDL_KeyboardEvent &event, EventProcessingState &state) {
@@ -2146,19 +2758,23 @@ void ONScripter::keyUpEvent(SDL_KeyboardEvent &event, EventProcessingState &stat
 }
 
 // returns true if should break out of the event loop
-bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &state) {
+bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &state, InputAction action) {
 	//reset the button state
 	state.buttonState.reset();
 	state.buttonState.down_flag = false;
+
+	// A controller or a gesture names its action. A keyboard names a key, and
+	// the keys that mean an engine action rather than a script key are read
+	// as that action here, with the modifiers as they stand now.
+	if (action == InputAction::None)
+		action = keyboardAction(onsKeyboardScancode(event), state.keyState);
 
 	if (automode_flag)
 		return checkClearAutomode(state, event.type == SDL_KEYUP);
 
 	if (event.type == SDL_KEYUP) {
 		//'m' is for mute (toggle)
-		if (((onsKeyboardScancode(event) == SDL_SCANCODE_M && state.keyState.opt) ||
-		     onsKeyboardScancode(event) == ONS_SCANCODE_MUTE) &&
-		    !state.keyState.ctrl) {
+		if (action == InputAction::Mute && !state.keyState.ctrl) {
 			addToPostponedEventChanges("setVolumeMute", [this]() {
 				if (!script_mute) {
 					volume_on_flag = !volume_on_flag;
@@ -2170,13 +2786,12 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 			});
 		}
 
-		if ((onsKeyboardScancode(event) == SDL_SCANCODE_E && state.keyState.opt) ||
-		    onsKeyboardScancode(event) == ONS_SCANCODE_SCREEN) {
+		if (action == InputAction::Screenshot) {
 			needs_screenshot = true;
 		}
 
 #if !defined(IOS) && !defined(DROID)
-		if (onsKeyboardScancode(event) == SDL_SCANCODE_F && state.keyState.opt && !state.keyState.ctrl) {
+		if (action == InputAction::FpsOverlay && !state.keyState.ctrl) {
 			addToPostponedEventChanges("toggle fps overlay", [this]() { toggleFpsOverlay(); });
 			state.keyState.pressedFlag = true;
 			return false;
@@ -2191,7 +2806,7 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 	     onsKeyboardScancode(event) == SDL_SCANCODE_KP_ENTER ||
 	     onsKeyboardScancode(event) == SDL_SCANCODE_SPACE ||
 	     onsKeyboardScancode(event) == SDL_SCANCODE_S ||
-	     onsKeyboardScancode(event) == ONS_SCANCODE_SKIP)) {
+	     action == InputAction::Skip)) {
 		if (checkClearSkip(state))
 			return true;
 	}
@@ -2391,7 +3006,7 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 	if ((event_mode & (WAIT_INPUT_MODE | WAIT_TEXTBTN_MODE | WAIT_TEXTOUT_MODE)) &&
 	    !state.keyState.pressedFlag) {
 		//'s' is for skip mode
-		if (((onsKeyboardScancode(event) == SDL_SCANCODE_S && state.keyState.opt) || onsKeyboardScancode(event) == ONS_SCANCODE_SKIP) &&
+		if (action == InputAction::Skip &&
 		    !automode_flag && !state.keyState.ctrl && skipIsAllowed()) {
 			if (!(state.skipMode & SKIP_NORMAL))
 				skip_effect = true; // short-circuit a current effect
@@ -2416,8 +3031,8 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 
 			return true;
 		}
-		//'a' is for automode (gamepad L1 maps to this scancode as well)
-		if (onsKeyboardScancode(event) == SDL_SCANCODE_A &&
+		//'a' is for automode
+		if (action == InputAction::Auto &&
 		    !state.keyState.ctrl && mode_ext_flag && !automode_flag) {
 			addToPostponedEventChanges("change to automode", [this]() { eventCallbackRequired = true; automode_flag = true; });
 			state.skipMode &= ~SKIP_NORMAL;
@@ -2432,7 +3047,7 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 
 #if !defined(IOS) && !defined(DROID)
 	//'f' is for fullscreen toggle
-	if (onsKeyboardScancode(event) == SDL_SCANCODE_F && !state.keyState.ctrl && !state.keyState.opt) {
+	if (action == InputAction::Fullscreen && !state.keyState.ctrl) {
 		addToPostponedEventChanges("change window mode", []() {
 			window.changeMode(true, false, !window.getFullscreen());
 		});
@@ -2440,7 +3055,7 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 #endif
 
 	//using insani's skippable wait
-	if ((event_mode & WAIT_SLEEP_MODE) && (onsKeyboardScancode(event) == SDL_SCANCODE_S || onsKeyboardScancode(event) == ONS_SCANCODE_SKIP) && skipIsAllowed()) {
+	if ((event_mode & WAIT_SLEEP_MODE) && (onsKeyboardScancode(event) == SDL_SCANCODE_S || action == InputAction::Skip) && skipIsAllowed()) {
 		state.skipMode |= SKIP_TO_WAIT;
 		state.skipMode &= ~SKIP_NORMAL;
 		state.keyState.pressedFlag = true;
@@ -2472,26 +3087,19 @@ bool ONScripter::keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &s
 	return false;
 }
 
-void ONScripter::translateKeyDownEvent(SDL_Event &event, EventProcessingState &state, bool &ret, bool ctrl_toggle) {
+void ONScripter::translateKeyDownEvent(SDL_Event &event, EventProcessingState &state, bool &ret, bool ctrl_toggle, InputAction action) {
 	if (state.skipMode & SKIP_SUPERSKIP)
 		return;
-	if (event.key.type == SDL_JOYBUTTONDOWN) {
-		// Translate before mutating: this event object is dispatched once per
-		// handler, and rewriting the type first turns an ignored joystick
-		// duplicate into a phantom keyboard event for the remaining handlers.
-		SDL_Scancode scancode = joyCtrl.transButton(event.jbutton.button, event.jbutton.which);
-		if (scancode == SDL_SCANCODE_UNKNOWN)
-			return;
-		event.key.type            = SDL_KEYDOWN;
-		onsKeyboardScancode(event.key) = scancode;
-	}
+	// A real key, not an action standing in for one: the keyboard is in use.
+	if (action == InputAction::None)
+		padPointer = false;
 
 	ret                  = keyDownEvent(event.key, state);
 	bool new_ctrl_toggle = ctrl_toggle ^ (state.keyState.ctrl != 0);
 	//allow skipping sleep waits with start of ctrl keydown
 	ret |= (event_mode & WAIT_SLEEP_MODE) && new_ctrl_toggle;
 	if (btndown_flag)
-		ret |= keyPressEvent(event.key, state);
+		ret |= keyPressEvent(event.key, state, action);
 	addToPostponedEventChanges([this, state]() {
 		keyState             = state.keyState;
 		current_button_state = state.buttonState;
@@ -2501,28 +3109,12 @@ void ONScripter::translateKeyDownEvent(SDL_Event &event, EventProcessingState &s
 		eventCallbackRequired = true;
 }
 
-void ONScripter::translateKeyUpEvent(SDL_Event &event, EventProcessingState &state, bool &ret) {
+void ONScripter::translateKeyUpEvent(SDL_Event &event, EventProcessingState &state, bool &ret, InputAction action) {
 	if (state.skipMode & SKIP_SUPERSKIP)
 		return;
-	if (event.key.type == SDL_JOYBUTTONUP) {
-		// Translate before mutating: this event object is dispatched once per
-		// handler, and rewriting the type first turns an ignored joystick
-		// duplicate into a phantom keyboard event for the remaining handlers.
-		SDL_Scancode scancode = joyCtrl.transButton(event.jbutton.button, event.jbutton.which);
-		if (scancode == SDL_SCANCODE_UNKNOWN)
-			return;
-		event.key.type            = SDL_KEYUP;
-		onsKeyboardScancode(event.key) = scancode;
-	} else if (event.key.type == SDL_JOYHATMOTION) {
-		SDL_Scancode scancode = joyCtrl.transHat(event.jhat.value, event.jhat.which);
-		if (scancode == SDL_SCANCODE_UNKNOWN)
-			return;
-		event.key.type            = SDL_KEYUP;
-		onsKeyboardScancode(event.key) = scancode;
-	}
 
 	keyUpEvent(event.key, state);
-	ret = keyPressEvent(event.key, state);
+	ret = keyPressEvent(event.key, state, action);
 	addToPostponedEventChanges([this, state]() {
 		keyState             = state.keyState;
 		current_button_state = state.buttonState;
@@ -2530,6 +3122,115 @@ void ONScripter::translateKeyUpEvent(SDL_Event &event, EventProcessingState &sta
 	});
 	if (skip_mode != state.skipMode || keyState.ctrl != state.keyState.ctrl)
 		eventCallbackRequired = true;
+}
+
+/**
+ * Does what an action asks, through the route the engine already had for it.
+ *
+ * Back, Menu and JumpToLine are clicks: they go through clickEvent like a mouse
+ * button, at the last pointer position, and a press only counts while the
+ * script wants presses (btndown), as for the mouse. Everything else arrives at
+ * the key handler as the key it stands for -- or none, for the engine's own
+ * toggles -- with the action attached, so the timing of each one (presses,
+ * releases, the skip and auto toggles) is exactly what a key had.
+ */
+void ONScripter::performAction(InputAction action, bool down, EventProcessingState &state, bool &ret, bool ctrl_toggle,
+                               ActionOrigin origin) {
+	if (action == InputAction::None || action >= InputAction::Count)
+		return;
+
+	// Every handler sees the same event, so this must be idempotent.
+	if (origin != ActionOrigin::Repeat && inputActionRepeats(action)) {
+		constexpr uint64_t FirstRepeatNanos = 400'000'000;
+		if (down && heldAction.action != action) {
+			heldAction = {action, highResolutionTicksNanos() + FirstRepeatNanos, 0, origin == ActionOrigin::Stick};
+		} else if (!down && heldAction.action == action) {
+			heldAction = {};
+		}
+		// Moving happens on the press, as a whole key press, so it answers at
+		// once and the repeats that follow keep the same rhythm. The release
+		// only ends the hold.
+		if (down) {
+			performAction(action, true, state, ret, ctrl_toggle, ActionOrigin::Repeat);
+			performAction(action, false, state, ret, ctrl_toggle, ActionOrigin::Repeat);
+		}
+		return;
+	}
+	if (state.skipMode & SKIP_SUPERSKIP)
+		return;
+
+	// With the controller driving the pointer on a screen of buttons, Advance
+	// is a left click where the pointer is, as a mouse's would be: areas the
+	// script reads by position answer to it as they do to the mouse.
+	if (action == InputAction::Advance && padPointer && (event_mode & WAIT_BUTTON_MODE)) {
+		if (down && !btndown_flag)
+			return;
+		int x, y;
+		onsGetMouseState(&x, &y);
+		window.translateWindowToScriptCoords(x, y);
+		ret = clickEvent(state, true, false, false, !down, down, x, y, false);
+		addToPostponedEventChanges([this, state]() { current_button_state = state.buttonState; skip_mode = state.skipMode; });
+		return;
+	}
+
+	if (inputActionIsClick(action)) {
+		if (down && !btndown_flag)
+			return;
+		bool middle = action == InputAction::JumpToLine;
+		ret = clickEvent(state, false, !middle, middle, !down, down, state.buttonState.x, state.buttonState.y, false);
+		addToPostponedEventChanges([this, state]() { current_button_state = state.buttonState; skip_mode = state.skipMode; });
+		return;
+	}
+
+	// A controller has no mouse. On a screen waiting for a button its
+	// directions move a focus -- the engine's highlighted button -- to the
+	// nearest button that way, and Advance (Enter) clicks it, as Enter always
+	// has. Nothing here reaches the script as a key it did not ask for.
+	//
+	// Two kinds of screen keep the arrows: where the script reads them itself
+	// (getcursor) they go to it as the keys it reads, and where they drive a
+	// scrollable list -- the backlog -- Up and Down move through the list.
+	bool isHorizontal = action == InputAction::Left || action == InputAction::Right;
+	bool isVertical   = action == InputAction::Up || action == InputAction::Down;
+	if ((isHorizontal || isVertical) && (event_mode & WAIT_BUTTON_MODE)) {
+		bool listOnScreen = false;
+		for (auto *sprites : {sprite_info, sprite2_info}) {
+			for (int i = 0; i < MAX_SPRITE_NUM && !listOnScreen; ++i)
+				listOnScreen = sprites[i].visible && sprites[i].exists && sprites[i].scrollableInfo.isSpecialScrollable;
+		}
+		if (listOnScreen && isVertical) {
+			if (down) {
+				Direction direction = action == InputAction::Up ? Direction::UP : Direction::DOWN;
+				addToPostponedEventChanges("move through list", [this, direction]() {
+					padPointer = false;
+					if (hoveringButton)
+						doHoverButton(false, -1, -1, nullptr);
+					for (auto *sprites : {sprite_info, sprite2_info}) {
+						for (int i = 0; i < MAX_SPRITE_NUM; ++i) {
+							AnimationInfo *sptr = &sprites[i];
+							if (sptr->visible && sptr->exists && sptr->scrollableInfo.isSpecialScrollable)
+								changeScrollableHoveredElement(sptr, direction);
+						}
+					}
+				});
+			}
+			return;
+		}
+		if (!getcursor_flag || listOnScreen) {
+			if (down)
+				moveButtonFocus(isHorizontal, action == InputAction::Right || action == InputAction::Down);
+			return;
+		}
+	}
+
+	SDL_Event key{};
+	key.type                     = down ? SDL_KEYDOWN : SDL_KEYUP;
+	key.key.type                 = down ? SDL_KEYDOWN : SDL_KEYUP;
+	onsKeyboardScancode(key.key) = actionKey(action);
+	if (down)
+		translateKeyDownEvent(key, state, ret, ctrl_toggle, action);
+	else
+		translateKeyUpEvent(key, state, ret, action);
 }
 
 bool ONScripter::mainThreadDowntimeProcessing(bool essentialProcessingOnly) {
@@ -2701,6 +3402,35 @@ void ONScripter::runEventLoop() {
 		*event = localEventQueue.back();
 		localEventQueue.pop_back();
 
+		// A stick becomes a press or a release of an action here, once, before
+		// any handler sees it. The translation remembers the stick's last
+		// direction, so done per handler only the first handler saw the move,
+		// and the one actually waiting for input could miss it.
+		PadInput stick;
+		bool isStick{false};
+#if ONS_USE_SDL3
+		if (event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+			// The SDL gamepad API normalises the axes, so this holds on
+			// Android and iOS too.
+			stick   = joyCtrl.transGamepadAxis(event->gaxis);
+			isStick = true;
+		}
+#endif
+#if !defined(IOS) && !defined(DROID)
+		if (event->type == SDL_JOYAXISMOTION) {
+			stick   = joyCtrl.transAxis(event->jaxis);
+			isStick = true;
+		}
+#endif
+		if (isStick) {
+			SDL_Event actionEvent{};
+			actionEvent.type       = ONS_ACTION_EVENT;
+			actionEvent.user.code  = static_cast<int>(stick.action);
+			actionEvent.user.data1 = stick.down ? reinterpret_cast<void *>(1) : nullptr;
+			actionEvent.user.data2 = reinterpret_cast<void *>(static_cast<uintptr_t>(ActionOrigin::Stick));
+			*event                 = actionEvent;
+		}
+
 		endOfEventBatch = false;
 
 		if (exitCode.load(std::memory_order_relaxed) != ExitType::None) {
@@ -2822,63 +3552,49 @@ void ONScripter::runEventLoop() {
 						ret = true;
 						break;
 
-					case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
-						SDL_Event keyEvent{};
-						keyEvent.type     = SDL_KEYDOWN;
-						keyEvent.key.type = SDL_KEYDOWN;
-						onsKeyboardScancode(keyEvent.key) = joyCtrl.transGamepadButton(event->gbutton.button, event->gbutton.which);
-						if (onsKeyboardScancode(keyEvent.key) != SDL_SCANCODE_UNKNOWN)
-							translateKeyDownEvent(keyEvent, state, ret, ctrl_toggle);
+					// Controllers never pretend to be a keyboard: each input is
+					// resolved to an action, and the action does the rest.
+					case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+					case SDL_EVENT_GAMEPAD_BUTTON_UP:
+						performAction(joyCtrl.transGamepadButton(event->gbutton.button, event->gbutton.which),
+						              event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, state, ret, ctrl_toggle);
 						break;
-					}
 
-					case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-						SDL_Event keyEvent{};
-						keyEvent.type     = SDL_KEYUP;
-						keyEvent.key.type = SDL_KEYUP;
-						onsKeyboardScancode(keyEvent.key) = joyCtrl.transGamepadButton(event->gbutton.button, event->gbutton.which);
-						if (onsKeyboardScancode(keyEvent.key) != SDL_SCANCODE_UNKNOWN)
-							translateKeyUpEvent(keyEvent, state, ret);
-						break;
-					}
-
-					case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
-#if !defined(IOS) && !defined(DROID)
-						auto ke = joyCtrl.transGamepadAxis(event->gaxis);
-						if (onsKeyboardScancode(ke.key) != SDL_SCANCODE_UNKNOWN) {
-							if (ke.type == SDL_KEYDOWN)
-								translateKeyDownEvent(ke, state, ret, ctrl_toggle);
-							else
-								translateKeyUpEvent(ke, state, ret);
-						}
-#endif
-						break;
-					}
 #endif
 
 					case SDL_JOYBUTTONDOWN:
+					case SDL_JOYBUTTONUP:
+						performAction(joyCtrl.transButton(event->jbutton.button, event->jbutton.which),
+						              event->type == SDL_JOYBUTTONDOWN, state, ret, ctrl_toggle);
+						break;
+
+					case SDL_JOYHATMOTION: {
+						// A hat reports only the release, so it cannot be held:
+						// perform it as one whole press, outside the hold tracking.
+						auto action = joyCtrl.transHat(event->jhat.value, event->jhat.which);
+						performAction(action, true, state, ret, ctrl_toggle, ActionOrigin::Repeat);
+						performAction(action, false, state, ret, ctrl_toggle, ActionOrigin::Repeat);
+						break;
+					}
+
 					case SDL_KEYDOWN:
 						translateKeyDownEvent(*event, state, ret, ctrl_toggle);
 						break;
 
-					case SDL_JOYHATMOTION:
-					case SDL_JOYBUTTONUP:
 					case SDL_KEYUP:
 						translateKeyUpEvent(*event, state, ret);
 						break;
 
-					case SDL_JOYAXISMOTION: {
-#if !defined(IOS) && !defined(DROID)
-						auto ke = joyCtrl.transAxis(event->jaxis);
-						if (onsKeyboardScancode(ke.key) != SDL_SCANCODE_UNKNOWN) {
-							if (ke.type == SDL_KEYDOWN)
-								translateKeyDownEvent(ke, state, ret, ctrl_toggle);
-							else
-								translateKeyUpEvent(ke, state, ret);
-						}
-#endif
+					case ONS_ACTION_EVENT:
+						// An action asked for directly: by the platform layer (the
+						// Android gestures and Back), by a stick, or by a held action
+						// repeating. code is the action, data1 is non-null for a
+						// press and null for a release, data2 the ActionOrigin.
+						performAction(static_cast<InputAction>(event->user.code), event->user.data1 != nullptr,
+						              state, ret, ctrl_toggle,
+						              static_cast<ActionOrigin>(reinterpret_cast<uintptr_t>(event->user.data2)));
 						break;
-					}
+
 
 					case ONS_EVENT_BATCH_END:
 						endOfEventBatch = true;

@@ -11,6 +11,8 @@
 
 #include "External/Compatibility.hpp"
 #include "Engine/Core/Parser.hpp"
+#include "Engine/Core/InputAction.hpp"
+#include "Engine/Handlers/UminekoConfig.hpp"
 #include "Engine/Components/Dialogue.hpp"
 #include "Engine/Components/DynamicProperty.hpp"
 #include "Engine/Components/GlyphAtlas.hpp"
@@ -71,6 +73,9 @@ static constexpr const char *RONDO_WM_TITLE   = "Umineko no Naku Koro ni: ~Rondo
 static constexpr const char *DEFAULT_WM_TITLE = RONDO_WM_TITLE;
 
 const int ONS_MIX_CHANNELS = 50;
+
+// The four ways a D-pad moves between buttons.
+enum PadDirection : int { PadLeft, PadRight, PadUp, PadDown, PadDirections };
 
 enum {
 	MIX_WAVE_CHANNEL = ONS_MIX_CHANNELS,
@@ -183,6 +188,9 @@ public:
 		InputContextMenu    = 1 << 3,
 		InputContextText    = 1 << 4,
 		InputContextBusy    = 1 << 5,
+		// Waiting on the Config screen's buttons, told from the stock label the
+		// wait runs under (see uminekoScreenForLabel). Only names the section.
+		InputContextSettings = 1 << 6,
 	};
 	int currentInputContext() const;
 #if defined(DROID)
@@ -685,9 +693,15 @@ protected:
 	};
 	bool keyDownEvent(SDL_KeyboardEvent &event, EventProcessingState &state);
 	void keyUpEvent(SDL_KeyboardEvent &event, EventProcessingState &state);
-	bool keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &state);
-	void translateKeyDownEvent(SDL_Event &event, EventProcessingState &state, bool &ret, bool ctrl_toggle);
-	void translateKeyUpEvent(SDL_Event &event, EventProcessingState &state, bool &ret);
+	bool keyPressEvent(SDL_KeyboardEvent &event, EventProcessingState &state, InputAction action = InputAction::None);
+	void translateKeyDownEvent(SDL_Event &event, EventProcessingState &state, bool &ret, bool ctrl_toggle,
+	                           InputAction action = InputAction::None);
+	void translateKeyUpEvent(SDL_Event &event, EventProcessingState &state, bool &ret,
+	                         InputAction action = InputAction::None);
+	void performAction(InputAction action, bool down, EventProcessingState &state, bool &ret, bool ctrl_toggle,
+	                   ActionOrigin origin = ActionOrigin::Press);
+	bool clickEvent(EventProcessingState &state, bool left, bool right, bool middle, bool up, bool down,
+	                int x, int y, bool scrollbarDrag);
 	bool mouseButtonDecision(EventProcessingState &state, bool left, bool right, bool middle, bool up, bool down);
 	bool checkClearAutomode(EventProcessingState &state, bool up);
 	bool checkClearTrap(bool left, bool right);
@@ -703,6 +717,15 @@ protected:
 	void flushEventSub(SDL_Event &event);
 	void flushEvent();
 	void handleSDLEvents();
+	// The repeating action being held (see inputActionRepeats), and when it
+	// next repeats. Set and cleared by the action's own press and release.
+	struct HeldAction {
+		InputAction action{InputAction::None};
+		uint64_t nextNanos{0};
+		uint64_t intervalNanos{0};
+		bool fromStick{false};
+	} heldAction;
+	void repeatHeldAction();
 	void waitEvent(int count, bool nopPreferred = false, const std::function<bool()> &asyncComplete = {});
 	void waitForPendingWork(uint64_t maximumNanos);
 	uint64_t nextUpdateNanos();
@@ -722,6 +745,7 @@ protected:
 	bool mainThreadDowntimeProcessing(bool essentialProcessingOnly);
 	void advanceGameState(uint64_t ns);
 	void constantRefresh();
+
 	void initDiscordPresence();
 	void setDiscordPresenceEnabled(bool enabled);
 	void updateDiscordPresence();
@@ -1056,6 +1080,12 @@ private:
 	bool getcursor_flag;
 	bool spclclk_flag;
 	bool getmclick_flag;
+	// Set while a button wait runs, with the stock screen its label belongs to;
+	// both cleared with the get*_flags when the wait ends. btnwait keeps its
+	// wait mode on its ButtonWaitAction rather than in event_mode, so these are
+	// how the rest of the engine can tell a menu is up.
+	bool button_wait_active{false};
+	UminekoScreen button_wait_screen{UminekoScreen::None};
 	bool getskipoff_flag;
 	bool getmouseover_flag;
 	int getmouseover_min, getmouseover_max;
@@ -1831,6 +1861,37 @@ private:
 	SDL_Surface *createSurfaceFromFile(const char *filename, size_t maxDecodedBytes = 0, MemoryBudget::Lease *staging = nullptr);
 
 	void shiftHoveredButtonInDirection(int diff);
+	// Moves the pointer to the nearest button in a direction on screen, for
+	// a controller, going round when there is none that way.
+	void moveButtonFocus(bool horizontal, bool forward);
+	// Where each D-pad press goes from each button, kept until the buttons
+	// move (see moveButtonFocus).
+	std::vector<RenderRect> padNavRects;
+	std::vector<std::array<int, PadDirections>> padNavSteps;
+	// The controller drives the mouse pointer: the D-pad and left stick jump
+	// it between buttons, the right stick steers it freely. Set while the
+	// controller was the last thing to move it; mouse clicks, touches and
+	// keys hand it back.
+	bool padPointer{false};
+	float padPointerX{0}, padPointerY{0};
+	uint64_t padPointerSteerNanos{0};
+	// Steered: moved by the right stick, and drawn as a pointer; otherwise
+	// it jumped to a button, which shows it is highlighted.
+	bool padPointerSteered{false};
+	static constexpr uint64_t PadPointerLingerNanos = 1000000000;
+	uint64_t padPointerVisibleUntilNanos{0};
+	bool padPointerDrawn{false};
+	int padPointerDrawnX{0}, padPointerDrawnY{0};
+	RenderImage *pad_pointer_gpu{nullptr};
+	void movePadPointer(float x, float y, bool steered);
+	void steerPadPointer();
+	void drawPadPointer();
+	// While the controller has the pointer, a frame round the highlighted
+	// button when that button has no highlighted look of its own.
+	RenderRect focusFrameRect{};
+	bool focusFrameShown{false};
+	bool focusNeedsFrame(RenderRect &rect);
+	void drawFocusFrame();
 
 	void effectBlendToCombinedImage(RenderImage *mask_gpu, int trans_mode, uint32_t mask_value, RenderImage *image);
 	void effectBlendGPU(RenderImage *mask_gpu, int trans_mode,
