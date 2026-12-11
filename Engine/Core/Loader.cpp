@@ -954,15 +954,18 @@ int main(int argc, char **argv) {
 
 	if (!FileIO::setStorageDir(opts.find("current-user-appdata") != opts.end()))
 		performTerminate("Failed to access storage directory!");
-	const char *storagePath = FileIO::getStorageDir(opts.find("enable-icloud") != opts.end());
-	if (!FileIO::makeDir(storagePath, nullptr, true)) {
-		const int error = errno;
-		const std::string message = std::string("Failed to access storage directory!\n") + storagePath + "\n" + std::strerror(error);
-		performTerminate(message.c_str());
-	}
+	// The storage directory is only created where something is written to it:
+	// the log files here, and saves in lookupSavePath when --save is not given.
+	// Creating it up front left an empty directory behind (~/.onscripter on
+	// Linux) on every run that saves elsewhere.
 
 	if (FileIO::getLogMode() == FileIO::LogMode::File) {
 		std::string log_path(FileIO::getStorageDir());
+		if (!FileIO::makeDir(log_path, true)) {
+			const int error = errno;
+			const std::string message = "Failed to access storage directory!\n" + log_path + "\n" + std::strerror(error);
+			performTerminate(message.c_str());
+		}
 		FileIO::fileHandleReopen(log_path + "out.txt", stdout);
 		FileIO::fileHandleReopen(log_path + "err.txt", stderr);
 	} else if (FileIO::getLogMode() == FileIO::LogMode::Console) {
