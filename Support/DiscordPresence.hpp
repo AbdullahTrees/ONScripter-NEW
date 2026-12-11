@@ -66,6 +66,8 @@ private:
 	long long startTimestamp{0};
 	uint64_t nextServiceMs{0};
 	uint64_t nextRefreshMs{0};
+	uint64_t nextSendMs{0};
+	bool activityPending{false};
 	uint64_t nextReconnectMs{0};
 	uint64_t nonceCounter{0};
 	bool enabled{false};
