@@ -14,7 +14,18 @@ app="$package_dir/onscripter-new.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$build_dir/onscripter-new" "$app/Contents/MacOS/onscripter-new"
 chmod 755 "$app/Contents/MacOS/onscripter-new"
+# The release number lives in one place, the Android build's versionName, and
+# the build number is the date in VER_NUMBER. Read both rather than keeping
+# copies here that each release has to remember to bump.
+version="$(sed -n "s/^ *versionName = '\([^']*\)'.*/\1/p" "$project_dir/Resources/Droid/build.gradle")"
+build_number="$(sed -n 's/^#define VER_NUMBER \([0-9]*\).*/\1/p' "$project_dir/Resources/Support/Version.hpp")"
+if [[ -z "$version" || -z "$build_number" ]]; then
+  echo 'Could not read the release version from build.gradle and Version.hpp' >&2
+  exit 1
+fi
 cp "$project_dir/Resources/Bundle/Info-mac.plist" "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$build_number" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
 iconset="$package_dir/AppIcon.iconset"
@@ -42,15 +53,13 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/onscripter-new" --version
 cp "$project_dir/LICENSE" "$project_dir/LICENSE-BSD" "$project_dir/LICENSE-GPLv2" "$package_dir/"
-cat > "$package_dir/INSTALL.txt" <<'EOF'
-ONScripter-NEW 1.10 - macOS
+cat > "$package_dir/INSTALL.txt" <<EOF
+ONScripter-NEW $version - macOS
 
 Requires macOS 14 or newer. Use the arm64 download for Apple Silicon or the
 x86_64 download for Intel. Back up your game folder and saves, then put
 onscripter-new.app in your existing Umineko Project folder and open it.
 
-For the shared script and menu updates, extract en.file, wh.file, ru.file,
-and graphics from onscripter-new-android-assets.zip into the same game folder.
 The app also supports game files inside Contents/Resources.
 
 The app is ad-hoc signed and is not notarized. If macOS blocks opening it,
