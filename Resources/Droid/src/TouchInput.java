@@ -170,7 +170,7 @@ final class TouchInput {
     private static final float ARROW_DOWN_Y_MIN = 0.670f;
     private static final float ARROW_DOWN_Y_MAX = 0.880f;
 
-    // Mirrors ONScripter::InputContext. All six bits, so the log line a gesture
+    // Mirrors ONScripter::InputContext. All seven bits, so the log line a gesture
     // writes names the screen it fired on; keeping the mirror complete is also
     // what stops the next gate being written against a bit that does not exist.
     private static final int CONTEXT_NOVEL = 1 << 0;
@@ -179,6 +179,7 @@ final class TouchInput {
     private static final int CONTEXT_MENU = 1 << 3;
     private static final int CONTEXT_TEXT = 1 << 4;
     private static final int CONTEXT_BUSY = 1 << 5;
+    private static final int CONTEXT_SETTINGS = 1 << 6;
 
     /** Held this long on an arrow before it starts repeating. */
     private static final long PAGE_REPEAT_DELAY_MS = 450;
@@ -779,6 +780,9 @@ final class TouchInput {
         }
         if ((context & CONTEXT_BUSY) != 0) {
             names.append(" busy");
+        }
+        if ((context & CONTEXT_SETTINGS) != 0) {
+            names.append(" settings");
         }
         return " [ctx" + (names.length() == 0 ? " none" : names) + "]";
     }

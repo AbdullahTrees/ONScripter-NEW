@@ -1,13 +1,18 @@
 /**
- *  Shared Config additions for Umineko Project language scripts.
+ *  Everything the engine knows about the stock Umineko Project scripts.
  *  Consult LICENSE file for licensing terms and copyright holders.
+ *
+ *  See UminekoConfig.hpp for the sections. Names below come from
+ *  umineko-scripting's script/umi_hdr.txt and script/umi_ftr.txt.
  */
 
 #include "Engine/Handlers/UminekoConfig.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -210,3 +215,79 @@ uint32_t extendUminekoConfig(std::vector<uint8_t> &script, size_t length) {
 		++addedLabels;
 	return addedLabels;
 }
+
+// --- 2. Screens -------------------------------------------------------------
+
+UminekoScreen uminekoScreenForLabel(const char *label) {
+	if (!label)
+		return UminekoScreen::None;
+	std::string name(label);
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	const std::string_view view(name);
+
+	// Where each screen waits for its buttons, in umi_ftr.txt. A prefix covers
+	// the screen's variants: *tips_sub_menu_100_chiru, *start_sub_menu_500.
+	static constexpr std::pair<std::string_view, UminekoScreen> Prefixes[]{
+	    {"onsc_b", UminekoScreen::Settings},        // the engine's own Config wait
+	    {"onsc_controls", UminekoScreen::Settings}, // and its Controls overlay
+	    {"settings_", UminekoScreen::Settings},
+	    {"text_cw", UminekoScreen::Novel},
+	    {"b_title_button_loop", UminekoScreen::Title},
+	    {"start_sub_menu", UminekoScreen::Episodes},
+	    {"ura_tea_sub_menu", UminekoScreen::UraTeaParty},
+	    {"tea_sub_menu", UminekoScreen::TeaParty},
+	    {"char_sub_menu", UminekoScreen::Characters},
+	    {"tips_sub_menu", UminekoScreen::Tips},
+	    {"rmenu_custom_btlp_tips", UminekoScreen::Tips},
+	    {"cg_loop", UminekoScreen::PictureBox},
+	    {"bgm_button_loop", UminekoScreen::MusicBox},
+	    {"trophy_", UminekoScreen::Trophies},
+	    {"savemode_", UminekoScreen::Save},
+	    {"loadmode_", UminekoScreen::Load},
+	    {"log_", UminekoScreen::Backlog},
+	    {"rmenu_", UminekoScreen::GameMenu},
+	    {"scenario_jump", UminekoScreen::ChapterJump},
+	    {"murder_story", UminekoScreen::Minigame},
+	    {"quiz", UminekoScreen::Minigame},
+	    {"get_response", UminekoScreen::Minigame},
+	    {"first_setting", UminekoScreen::FirstLaunch},
+	    {"full_verify", UminekoScreen::FileCheck},
+	};
+	for (const auto &[prefix, screen] : Prefixes) {
+		if (view.substr(0, prefix.size()) == prefix)
+			return screen;
+	}
+	return UminekoScreen::None;
+}
+
+const char *uminekoScreenTag(UminekoScreen screen) {
+	switch (screen) {
+		case UminekoScreen::None: return nullptr;
+		case UminekoScreen::Novel: return "NOVEL";
+		case UminekoScreen::Title: return "TITLE";
+		case UminekoScreen::Episodes: return "EPISODES";
+		case UminekoScreen::TeaParty: return "TEA PARTY";
+		case UminekoScreen::UraTeaParty: return "URA TEA PARTY";
+		case UminekoScreen::Characters: return "CHARACTERS";
+		case UminekoScreen::Tips: return "TIPS";
+		case UminekoScreen::PictureBox: return "PICTURE BOX";
+		case UminekoScreen::MusicBox: return "MUSIC BOX";
+		case UminekoScreen::Trophies: return "TROPHIES";
+		case UminekoScreen::Settings: return "SETTINGS";
+		case UminekoScreen::Save: return "SAVE";
+		case UminekoScreen::Load: return "LOAD";
+		case UminekoScreen::Backlog: return "BACKLOG";
+		case UminekoScreen::GameMenu: return "GAME MENU";
+		case UminekoScreen::ChapterJump: return "CHAPTER JUMP";
+		case UminekoScreen::Minigame: return "MINIGAME";
+		case UminekoScreen::FirstLaunch: return "FIRST LAUNCH";
+		case UminekoScreen::FileCheck: return "FILE CHECK";
+	}
+	return nullptr;
+}
+
+bool uminekoScreenEndsStory(UminekoScreen screen) {
+	return screen == UminekoScreen::Title || screen == UminekoScreen::Episodes || screen == UminekoScreen::FirstLaunch ||
+	       screen == UminekoScreen::FileCheck;
+}
+

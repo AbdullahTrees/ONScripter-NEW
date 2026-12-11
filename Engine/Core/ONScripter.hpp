@@ -12,6 +12,7 @@
 #include "External/Compatibility.hpp"
 #include "Engine/Core/Parser.hpp"
 #include "Engine/Core/InputAction.hpp"
+#include "Engine/Handlers/UminekoConfig.hpp"
 #include "Engine/Components/Dialogue.hpp"
 #include "Engine/Components/DynamicProperty.hpp"
 #include "Engine/Components/GlyphAtlas.hpp"
@@ -187,6 +188,9 @@ public:
 		InputContextMenu    = 1 << 3,
 		InputContextText    = 1 << 4,
 		InputContextBusy    = 1 << 5,
+		// Waiting on the Config screen's buttons, told from the stock label the
+		// wait runs under (see uminekoScreenForLabel). Only names the section.
+		InputContextSettings = 1 << 6,
 	};
 	int currentInputContext() const;
 #if defined(DROID)
@@ -1076,6 +1080,12 @@ private:
 	bool getcursor_flag;
 	bool spclclk_flag;
 	bool getmclick_flag;
+	// Set while a button wait runs, with the stock screen its label belongs to;
+	// both cleared with the get*_flags when the wait ends. btnwait keeps its
+	// wait mode on its ButtonWaitAction rather than in event_mode, so these are
+	// how the rest of the engine can tell a menu is up.
+	bool button_wait_active{false};
+	UminekoScreen button_wait_screen{UminekoScreen::None};
 	bool getskipoff_flag;
 	bool getmouseover_flag;
 	int getmouseover_min, getmouseover_max;

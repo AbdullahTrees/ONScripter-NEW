@@ -296,8 +296,18 @@ static std::string perfFormatKb(int64_t kilobytes) {
  * When no wait is declared the engine is between waits, so the label falls back
  * to event_mode, which distinguishes running script from waiting on a timer.
  */
-static const char *perfSectionName(int context, uchar3 &color) {
+static const char *perfSectionName(int context, const char *screen, uchar3 &color) {
 	// Most specific first: the backlog raises the paged flag as well.
+	if (context & ONScripter::InputContextSettings) {
+		color = {0xff, 0x90, 0xc0}; // pink
+		return "SETTINGS";
+	}
+	// A menu whose stock label is known is named outright: TIPS, not SCROLLABLE.
+	if ((context & ONScripter::InputContextMenu) && screen &&
+	    !(context & (ONScripter::InputContextBacklog | ONScripter::InputContextNovel))) {
+		color = {0xc0, 0xa0, 0xff}; // violet
+		return screen;
+	}
 	if (context & ONScripter::InputContextBacklog) {
 		color = {0xff, 0xc0, 0x40}; // amber
 		return "BACKLOG";
@@ -329,9 +339,9 @@ static const char *perfSectionName(int context, uchar3 &color) {
  * four times a second lands in those gaps often enough to be misleading -- the
  * first version of this read SCRIPT while a menu was plainly on screen.
  */
-static void perfNoteSection(int context, uint64_t nowNanos) {
+static void perfNoteSection(int context, const char *screen, uint64_t nowNanos) {
 	uchar3 color{0xff, 0xff, 0xff};
-	if (const char *name = perfSectionName(context, color)) {
+	if (const char *name = perfSectionName(context, screen, color)) {
 		perfOverlay.sectionLabel     = name;
 		perfOverlay.sectionColor     = color;
 		perfOverlay.sectionSeenNanos = nowNanos;
@@ -1311,7 +1321,7 @@ void ONScripter::waitEvent(int count, bool nopPreferred, const std::function<boo
 			androidInputContext.store(context, std::memory_order_release);
 #endif
 			if (perf_overlay_enabled)
-				perfNoteSection(context, highResolutionTicksNanos());
+				perfNoteSection(context, uminekoScreenTag(button_wait_screen), highResolutionTicksNanos());
 		}
 		uint64_t framesOvershoot = 0;
 		uint64_t nanosPerFrame   = fps->nanosPerFrame();
@@ -1721,6 +1731,13 @@ int ONScripter::currentInputContext() const {
 		context |= InputContextText;
 	if (event_mode != IDLE_EVENT_MODE)
 		context |= InputContextBusy;
+	// btnwait keeps its wait mode on its ButtonWaitAction, not in event_mode,
+	// so these flags' own lifetime (set as the wait starts, cleared as it ends)
+	// is what bounds them.
+	if (button_wait_active)
+		context |= InputContextMenu;
+	if (button_wait_screen == UminekoScreen::Settings)
+		context |= InputContextSettings;
 	return context;
 }
 
