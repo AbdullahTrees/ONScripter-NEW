@@ -25,6 +25,9 @@
 const int ONS_UPKEEP_EVENT{SDL_USEREVENT + 2};
 const int ONS_EVENT_BATCH_END{SDL_USEREVENT + 3};
 const int ONS_CHUNK_EVENT{SDL_USEREVENT + 4};
+// An InputAction asked for directly, by the platform layer. user.code holds
+// the action, user.data1 is non-null for a press.
+const int ONS_ACTION_EVENT{SDL_USEREVENT + 5};
 
 enum {
 	REFRESH_NONE_MODE        = 0,
@@ -52,6 +55,7 @@ inline bool isInputEvent(Uint32 eventType) {
 		case SDL_MOUSEBUTTONUP:
 		case SDL_KEYDOWN:
 		case SDL_KEYUP:
+		case ONS_ACTION_EVENT:
 		case SDL_JOYHATMOTION:
 		case SDL_JOYBUTTONDOWN:
 		case SDL_JOYBUTTONUP:

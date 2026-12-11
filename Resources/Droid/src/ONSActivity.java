@@ -19,7 +19,9 @@ import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLControllerManager;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper {
     private static final String C = "ONSActivity";
@@ -377,7 +379,16 @@ public class ONSActivity extends SDLActivity implements TouchInput.SurfaceMapper
         // drains the stream in bursts larger than the 40 ms SDL keeps ready,
         // and SDL pads the gap with silence: dropouts and slow-motion music.
         // The game's ons.cfg can still turn it off with `audio-low-latency=0`.
-        String[] arguments = new String[] { "--root", dir.getAbsolutePath(), "--hwdecoder", "off" };
+        List<String> args = new ArrayList<>(Arrays.asList(
+                "--root", dir.getAbsolutePath(), "--hwdecoder", "off"));
+        // Controller bindings from the settings screen, only where the player
+        // changed something; otherwise the engine's own defaults apply.
+        String padMap = ControllerBindings.padMap(this);
+        if (!padMap.isEmpty()) {
+            args.add("--pad-map");
+            args.add(padMap);
+        }
+        String[] arguments = args.toArray(new String[0]);
         Diag.i(C, "handing off to engine, argv " + Arrays.toString(arguments));
         return arguments;
     }

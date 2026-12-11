@@ -180,7 +180,8 @@ void *__wrap_SDL_LoadObject(const char *sofile) {
 	printf("     --sdl3-gpu-telemetry         log SDL3_GPU aggregate and per-shader fallback counters on exit\n");
 #endif
 	printf("     --cursor                     set cursor parameters: hide, show, auto are supported (default: auto)\n");
-	printf("     --pad-map                    provide custom button mapping for a gamepad\n");
+	printf("     --pad-map                    controller bindings: button:action pairs, e.g. x:menu,start:none\n");
+	printf("                                  (or the older comma-separated list of raw button numbers)\n");
 	printf("     --prefer-rumble              specify preferred method of gamepad rumble (sdl/libusb)\n");
 	printf("     --font-overrides             provides custom font mapping interface\n");
 	printf("     --font-multiplier            provides custom font scaling interface\n");

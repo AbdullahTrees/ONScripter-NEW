@@ -82,6 +82,47 @@
             style="@style/TextAppearance.Material3.TitleMedium"
             android:layout_marginTop="32dp"
             android:textColor="?attr/colorOnSurface"
+            android:text="@string/settings_controller" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/controller_connected"
+            style="@style/TextAppearance.Material3.BodyMedium"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:textColor="?attr/colorOnSurface" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/controller_explanation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            style="@style/TextAppearance.Material3.BodySmall"
+            android:layout_marginTop="4dp"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:text="@string/controller_explanation" />
+
+        <!-- One row per action, filled in by SettingsActivity. -->
+        <LinearLayout
+            android:id="@+id/controller_bindings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/controller_reset"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/controller_reset" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            style="@style/TextAppearance.Material3.TitleMedium"
+            android:layout_marginTop="32dp"
+            android:textColor="?attr/colorOnSurface"
             android:text="@string/settings_game_data" />
 
         <LinearLayout

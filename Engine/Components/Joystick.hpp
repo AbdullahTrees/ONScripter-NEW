@@ -11,6 +11,7 @@
 
 #include "External/Compatibility.hpp"
 #include "Engine/Components/Base.hpp"
+#include "Engine/Core/InputAction.hpp"
 
 #include "Support/SDLCompat.hpp"
 
@@ -102,9 +103,11 @@ public:
 struct libusb_context;
 #endif
 
-static constexpr auto ONS_SCANCODE_MUTE   = static_cast<SDL_Scancode>(SDL_NUM_SCANCODES + 1);
-static constexpr auto ONS_SCANCODE_SKIP   = static_cast<SDL_Scancode>(SDL_NUM_SCANCODES + 2);
-static constexpr auto ONS_SCANCODE_SCREEN = static_cast<SDL_Scancode>(SDL_NUM_SCANCODES + 3);
+/** A controller input resolved to what it asks for, and whether it is a press or a release. */
+struct PadInput {
+	InputAction action{InputAction::None};
+	bool down{false};
+};
 
 class JoystickController : public BaseController {
 	enum class RumbleMethod {
@@ -118,6 +121,10 @@ class JoystickController : public BaseController {
 		int prevAxis{-1};
 		int prevLeftStickAxis{-1};
 		int prevRightStickAxis{-1};
+		// Each stick's last X and Y. A stick's direction depends on both, and
+		// SDL reports them as separate events.
+		std::array<int, 2> leftStick{};
+		std::array<int, 2> rightStick{};
 		int prevTriggerAxis{-1};
 		bool gamepadOwned{false};
 	};
@@ -129,7 +136,12 @@ class JoystickController : public BaseController {
 #if ONS_USE_SDL3
 	std::unordered_map<SDL_JoystickID, SDL_Gamepad *> gamepads;
 #endif
-	std::unordered_map<uint8_t, SDL_Scancode> customMapping;
+	// The legacy numeric pad-map: raw button number to action. Applies to raw
+	// joysticks and SDL gamepads alike, as it always has.
+	std::unordered_map<uint8_t, InputAction> customMapping;
+	// The named pad-map ("a:advance,start:menu"): SDL gamepad button to action,
+	// layered over the defaults so a binding left out keeps its default.
+	std::unordered_map<uint8_t, InputAction> gamepadMapping;
 	std::vector<std::unique_ptr<NativeController>> nativeControllers;
 	RumbleMethod preferredRumbleMethod{RumbleMethod::SDL};
 
@@ -156,12 +168,16 @@ public:
 	void handleDeviceAdded(SDL_JoystickID id);
 	void handleDeviceRemoved(SDL_JoystickID id);
 	bool isGamepadActive(SDL_JoystickID id) const;
-	SDL_Scancode transButton(uint8_t button, SDL_JoystickID id);
-	SDL_Scancode transHat(uint8_t button, SDL_JoystickID id);
-	SDL_Event transAxis(SDL_JoyAxisEvent &axisEvent);
+	bool hasDevice() const { return !joystick.empty(); }
+	// The right stick of a gamepad, outside its dead zone, as -1..1 on each
+	// axis. It steers the pointer rather than standing for directions.
+	bool pointerStick(float &x, float &y) const;
+	InputAction transButton(uint8_t button, SDL_JoystickID id);
+	InputAction transHat(uint8_t button, SDL_JoystickID id);
+	PadInput transAxis(SDL_JoyAxisEvent &axisEvent);
 #if ONS_USE_SDL3
-	SDL_Scancode transGamepadButton(uint8_t button, SDL_JoystickID id);
-	SDL_Event transGamepadAxis(SDL_GamepadAxisEvent &axisEvent);
+	InputAction transGamepadButton(uint8_t button, SDL_JoystickID id);
+	PadInput transGamepadAxis(SDL_GamepadAxisEvent &axisEvent);
 #endif
 	libusb_context *getUsbContext();
 	void handleUsbEvents();

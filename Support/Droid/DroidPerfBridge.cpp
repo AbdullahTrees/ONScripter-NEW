@@ -75,6 +75,25 @@ Java_org_umineko_1project_onscripter_1ru_TouchInput_nativeInputContext(JNIEnv *,
 }
 
 /**
+ * An InputAction from the touch layer: skip, auto, Back, paging. Pushed as an
+ * SDL event so it reaches the engine on its own thread, in order with the
+ * touches and motion around it.
+ *
+ * SDL_PushEvent is safe from any thread. A value outside the enum is dropped
+ * here rather than trusted across the boundary.
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_org_umineko_1project_onscripter_1ru_TouchInput_nativeAction(JNIEnv *, jclass, jint action, jboolean down) {
+	if (action <= static_cast<jint>(InputAction::None) || action >= static_cast<jint>(InputAction::Count))
+		return;
+	SDL_Event event{};
+	event.type       = ONS_ACTION_EVENT;
+	event.user.code  = action;
+	event.user.data1 = down ? reinterpret_cast<void *>(1) : nullptr;
+	SDL_PushEvent(&event);
+}
+
+/**
  * The performance panel's text, newline separated: the headline, the body rows
  * and the section label. Read by PerfOverlayView on the UI thread.
  *

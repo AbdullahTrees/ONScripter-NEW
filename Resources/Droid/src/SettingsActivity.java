@@ -10,20 +10,31 @@
 package org.umineko_project.onscripter_ru;
 
 import android.content.Intent;
+import android.hardware.input.InputManager;
 import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
 
 import java.io.File;
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * Settings that belong to the Java layer rather than to the game.
+ * Settings that belong to the Java layer rather than to the game: the update
+ * check, controller bindings (see ControllerBindings) and the game folder.
  *
  * The game's own options live in its Config menu and are the same on every
  * platform; this screen is only for what Android adds. It opens as an activity
@@ -50,6 +61,31 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton mCheckNow;
     private TextView mUpdateStatus;
     private TextView mGameFolder;
+    private TextView mControllerConnected;
+    private ViewGroup mBindingRows;
+    /** Shown only with a controller connected: nothing can be bound without one. */
+    private View[] mControllerOnly;
+    private Map<String, String> mBindings;
+    private InputManager mInputManager;
+
+    /** Keeps "Connected:" true while the screen is open and pads come and go. */
+    private final InputManager.InputDeviceListener mDeviceListener =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int deviceId) {
+                    refreshController();
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int deviceId) {
+                    refreshController();
+                }
+
+                @Override
+                public void onInputDeviceChanged(int deviceId) {
+                    refreshController();
+                }
+            };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -73,6 +109,21 @@ public class SettingsActivity extends AppCompatActivity {
 
         mCheckNow.setOnClickListener(v -> checkNow());
 
+        mControllerConnected = findViewById(R.id.controller_connected);
+        mBindingRows = findViewById(R.id.controller_bindings);
+        mInputManager = getSystemService(InputManager.class);
+        mBindings = ControllerBindings.load(this);
+        refreshBindings();
+        MaterialButton resetBindings = findViewById(R.id.controller_reset);
+        mControllerOnly = new View[] {
+            findViewById(R.id.controller_explanation), mBindingRows, resetBindings,
+        };
+        resetBindings.setOnClickListener(v -> {
+            ControllerBindings.reset(this);
+            mBindings = ControllerBindings.load(this);
+            refreshBindings();
+        });
+
         mGameFolder = findViewById(R.id.game_folder);
         MaterialButton changeFolder = findViewById(R.id.change_folder);
         changeFolder.setOnClickListener(v -> {
@@ -85,8 +136,20 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onPause() {
+        if (mInputManager != null) {
+            mInputManager.unregisterInputDeviceListener(mDeviceListener);
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        if (mInputManager != null) {
+            mInputManager.registerInputDeviceListener(mDeviceListener, null);
+        }
+        refreshController();
         // Here rather than in onCreate: "Change game folder" leaves this screen
         // for SetupActivity, and the path should be the new one on the way back.
         File root = GameStorage.getConfiguredRoot(this);
@@ -94,6 +157,150 @@ public class SettingsActivity extends AppCompatActivity {
             mGameFolder.setText(root.getAbsolutePath());
         } else {
             mGameFolder.setText(R.string.settings_no_game_folder);
+        }
+    }
+
+    private void refreshController() {
+        List<String> names = ControllerBindings.connectedControllers();
+        for (View view : mControllerOnly) {
+            view.setVisibility(names.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (names.isEmpty()) {
+            mControllerConnected.setText(R.string.controller_none);
+        } else {
+            mControllerConnected.setText(getString(R.string.controller_connected,
+                    String.join(", ", names)));
+        }
+        // What a binding shows depends on which buttons this controller has.
+        refreshBindings();
+    }
+
+    /**
+     * One row per action, showing the buttons bound to it. With a controller
+     * connected, only buttons it actually has are shown: an action bound to a
+     * button the pad lacks reads "Not set" until the player picks another.
+     */
+    private void refreshBindings() {
+        mBindingRows.removeAllViews();
+        Set<String> available = ControllerBindings.availableButtons();
+        String[] labels = buttonLabels();
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (String action : ControllerBindings.ACTIONS) {
+            View row = inflater.inflate(R.layout.item_binding, mBindingRows, false);
+            ((TextView) row.findViewById(R.id.binding_action)).setText(actionLabel(action));
+
+            List<String> buttons = ControllerBindings.buttonsFor(mBindings, action);
+            StringBuilder shown = new StringBuilder();
+            for (String button : buttons) {
+                if (available != null && !available.contains(button)) {
+                    continue;
+                }
+                if (shown.length() > 0) {
+                    shown.append(", ");
+                }
+                shown.append(buttonLabel(button, labels));
+            }
+            ((TextView) row.findViewById(R.id.binding_button)).setText(
+                    shown.length() > 0 ? shown.toString() : getString(R.string.controller_unbound));
+
+            row.setOnClickListener(v -> askForButton(action));
+            mBindingRows.addView(row);
+        }
+    }
+
+    /**
+     * Waits for a controller button and binds it to the action.
+     *
+     * Only presses from a controller count, so the phone's own Back still
+     * closes the dialog. The D-pad is left alone, both because it is not
+     * rebindable and so a controller can still reach Cancel and Clear.
+     */
+    private void askForButton(String action) {
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.controller_press_title, getString(actionLabel(action))))
+                .setMessage(R.string.controller_press_body)
+                .setNegativeButton(R.string.controller_cancel, null)
+                .setNeutralButton(R.string.controller_unbind, (d, which) -> {
+                    for (String button : ControllerBindings.buttonsFor(mBindings, action)) {
+                        mBindings.put(button, "none");
+                    }
+                    ControllerBindings.save(this, mBindings);
+                    refreshBindings();
+                })
+                .create();
+        dialog.setOnKeyListener((d, keyCode, event) -> {
+            if (!ControllerBindings.isFromController(event)) {
+                return false;
+            }
+            String button = ControllerBindings.buttonForKeyCode(keyCode);
+            if (button == null) {
+                if (isDpad(keyCode)) {
+                    // Left to the dialog, so a controller can reach Cancel and Clear.
+                    return false;
+                }
+                // A trigger or a button SDL has no name for: say so rather
+                // than appear to ignore the press.
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    ((AlertDialog) d).setMessage(getString(R.string.controller_press_unknown));
+                }
+                return true;
+            }
+            // Bind on the release, so the press that started this is not seen
+            // by whatever is focused once the dialog closes.
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                Diag.i(C, "controller: " + button + " -> " + action);
+                ControllerBindings.bind(mBindings, button, action);
+                ControllerBindings.save(this, mBindings);
+                refreshBindings();
+                d.dismiss();
+            }
+            return true;
+        });
+        dialog.show();
+    }
+
+    private static boolean isDpad(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
+    }
+
+    private static int actionLabel(String action) {
+        switch (action) {
+            case "advance":
+                return R.string.action_advance;
+            case "back":
+                return R.string.action_back;
+            case "menu":
+                return R.string.action_menu;
+            case "jump":
+                return R.string.action_jump;
+            case "backlog":
+                return R.string.action_backlog;
+            case "skip":
+                return R.string.action_skip;
+            case "auto":
+                return R.string.action_auto;
+            case "mute":
+                return R.string.action_mute;
+            default:
+                return R.string.action_screenshot;
+        }
+    }
+
+    /** A button's name as printed on the connected controller. */
+    private String buttonLabel(String button, String[] labels) {
+        int index = ControllerBindings.indexOf(button);
+        return index >= 0 && index < labels.length ? labels[index] : button;
+    }
+
+    private String[] buttonLabels() {
+        switch (ControllerBindings.family()) {
+            case PLAYSTATION:
+                return getResources().getStringArray(R.array.buttons_playstation);
+            case NINTENDO:
+                return getResources().getStringArray(R.array.buttons_nintendo);
+            default:
+                return getResources().getStringArray(R.array.buttons_xbox);
         }
     }
 

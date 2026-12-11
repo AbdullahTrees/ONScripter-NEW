@@ -55,6 +55,71 @@
     <string name="settings_updates">Updates</string>
     <string name="settings_game_data">Game data</string>
     <string name="settings_no_game_folder">No game folder selected</string>
+    <string name="settings_controller">Controller</string>
+    <string name="controller_none">No controller connected</string>
+    <string name="controller_connected">Connected: %1$s</string>
+    <string name="controller_explanation">Tap an action, then press the button you want for it. Changes apply the next time the game starts.</string>
+    <string name="controller_reset">Reset to defaults</string>
+    <string name="controller_unbound">Not set</string>
+    <string name="controller_press_title">Press a button for “%1$s”</string>
+    <string name="controller_press_body">Press the controller button to use. The face buttons, bumpers, stick clicks, Start, Select and Home can be set; the D-pad and triggers cannot.</string>
+    <string name="controller_press_unknown">That button can\'t be set. Press a face button, a bumper, a stick click, Start, Select or Home.</string>
+    <string name="controller_unbind">Clear</string>
+    <string name="controller_cancel">Cancel</string>
+
+    <string name="action_advance">Advance / confirm</string>
+    <string name="action_back">Back</string>
+    <string name="action_menu">Open the menu</string>
+    <string name="action_jump">Jump to line (backlog)</string>
+    <string name="action_backlog">Open the backlog</string>
+    <string name="action_skip">Skip</string>
+    <string name="action_auto">Auto mode</string>
+    <string name="action_mute">Mute</string>
+    <string name="action_screenshot">Screenshot</string>
+
+    <!-- Button names in ControllerBindings.BUTTONS order, one set per controller family. -->
+    <!-- Xbox, and any controller not recognised. -->
+    <string-array name="buttons_xbox">
+        <item>A</item>
+        <item>B</item>
+        <item>X</item>
+        <item>Y</item>
+        <item>LB</item>
+        <item>RB</item>
+        <item>Left stick click</item>
+        <item>Right stick click</item>
+        <item>Start</item>
+        <item>Back</item>
+        <item>Xbox button</item>
+    </string-array>
+    <!-- PlayStation. -->
+    <string-array name="buttons_playstation">
+        <item>Cross</item>
+        <item>Circle</item>
+        <item>Square</item>
+        <item>Triangle</item>
+        <item>L1</item>
+        <item>R1</item>
+        <item>L3</item>
+        <item>R3</item>
+        <item>Options</item>
+        <item>Share</item>
+        <item>PS button</item>
+    </string-array>
+    <!-- Nintendo. The face buttons are named by the key Android reports for them. -->
+    <string-array name="buttons_nintendo">
+        <item>A</item>
+        <item>B</item>
+        <item>X</item>
+        <item>Y</item>
+        <item>L</item>
+        <item>R</item>
+        <item>Left stick click</item>
+        <item>Right stick click</item>
+        <item>+</item>
+        <item>−</item>
+        <item>Home</item>
+    </string-array>
     <string name="shortcut_settings">ONScripter-NEW settings</string>
     <string name="shortcut_settings_short">Settings</string>
 
