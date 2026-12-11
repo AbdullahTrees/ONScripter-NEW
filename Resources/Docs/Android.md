@@ -1458,18 +1458,6 @@ against a sleeping display can fail renderer init outright. Racy — observed on
 then not reproduced across two deliberate attempts at 27 s and 70 s asleep. Same
 family as the resize bug: started before the display was ready.
 
-**Teardown overruns the join and aborts.** SDL parks the engine thread in
-`nativePause()`; `onDestroy` sends the quit, waits `mSDLThread.join(1000)`, and
-then `nativeQuit()` destroys SDL's activity and lifecycle mutexes and its
-lifecycle semaphore. An engine shutdown that outlives the join -- async queues,
-GPU release -- then locks one of them and aborts with `FORTIFY:
-pthread_mutex_lock called on a destroyed mutex`. `SDLActivity.onDestroy` now
-skips `nativeQuit()` while the thread is alive, since the process is ending
-anyway. Fixed by analysis, not yet observed fixed: on the OnePlus Pad ColorOS
-kills the process about 150 ms after `onDestroy`, before the join can expire, so
-the abort window is never reached there. Re-check on a device that lets the
-process run on, then remove this entry.
-
 **Half the foreground CPU goes on shaders the GPU never runs.** A `simpleperf`
 profile of the engine idling on the title screen, after the frame rate was
 capped at 60, attributes roughly a quarter of samples to `cpuShaderTriangles`,
